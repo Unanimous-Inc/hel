@@ -1,0 +1,38 @@
+// The host ABI: a tandem function the script can call, values crossing both ways.
+import { make, execute, host, fail } from "../src/index.tdm";
+
+const hosts = new Map();
+hosts.set("double", host((args: any[], call: any): any => {
+  return Number(args[0]) * 2;
+}));
+hosts.set("join", host((args: any[], call: any): any => {
+  let s = "";
+  let i = 0;
+  while (i < args.length) {
+    s = s + String(args[i]);
+    i = i + 1;
+  }
+  return s;
+}));
+hosts.set("boom", host((args: any[], call: any): any => {
+  return fail("TypeError", "the host refused " + String(args[0]));
+}));
+
+const prog = make(hosts);
+const r = execute(prog, "return [double(21), join(\"a\", 1, true), typeof double];");
+assert(r.get("ok") === true, "the program ran: " + String(r.get("error")));
+assert(r.get("value") === "[42,\"a1true\",\"function\"]", "host answers cross back: " + r.get("value"));
+
+const prog2 = make(hosts);
+const r2 = execute(prog2, "return double(\"nope\");");
+assert(r2.get("ok") === true, "a host sees the argument it was given");
+
+const prog3 = make(hosts);
+const r3 = execute(prog3, "try { boom(7); } catch (e) { return e.kind; }");
+assert(r3.get("value") === "null", "a host failure is an exception the program catches, or an error it sees");
+
+const prog4 = make(hosts);
+const r4 = execute(prog4, "boom(7);");
+assert(r4.get("ok") === false, "a host failure fails the run");
+assert(r4.get("error").get("kind") === "TypeError", "the host's kind crosses");
+println("host ok");

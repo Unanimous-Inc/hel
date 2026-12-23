@@ -1,0 +1,1061 @@
+// hel -- the parser: reference source to a tree of Nodes. Precedence is the reference's, and the
+// shapes it refuses are named in its error rather than misparsed.
+
+import { Tok, tokenize, SyntaxIssue } from "./lexer.tdm";
+
+export class Node {
+  k: string = "";
+  s: string = "";
+  n: number = 0;
+  list: any[] = [];
+  a: any = null;
+  b: any = null;
+  c: any = null;
+  line: number = 0;
+  col: number = 0;
+}
+
+fn mk(k: string, line: number, col: number): Node {
+  const x = new Node();
+  x.k = k;
+  x.line = line;
+  x.col = col;
+  return x;
+}
+
+const KEYWORDS: string[] = [
+  "var", "let", "const", "function", "return", "if", "else", "while", "do", "for", "break",
+  "continue", "throw", "try", "catch", "finally", "new", "typeof", "void", "delete", "in",
+  "instanceof", "this", "null", "true", "false", "class", "switch", "case", "default", "with",
+  "yield", "async", "await", "import", "export", "extends", "super", "debugger", "enum",
+];
+
+class Parser {
+  toks: Tok[] = [];
+  i: number = 0;
+  strict: boolean = false;
+
+  peek(): Tok {
+    return this.toks[this.i];
+  }
+
+  peek_at(offset: number): Tok {
+    const j = this.i + offset;
+    if (j >= this.toks.length) {
+      return this.toks[this.toks.length - 1];
+    }
+    return this.toks[j];
+  }
+
+  at(t: string, v: string): boolean {
+    const tok = this.peek();
+    return tok.t == t && tok.v == v;
+  }
+
+  at_punct(v: string): boolean {
+    return this.at("punct", v);
+  }
+
+  at_word(v: string): boolean {
+    return this.at("ident", v);
+  }
+
+  next(): Tok {
+    const tok = this.toks[this.i];
+    if (tok.t != "eof") {
+      this.i = this.i + 1;
+    }
+    return tok;
+  }
+
+  eat(t: string, v: string): boolean {
+    if (this.at(t, v)) {
+      this.i = this.i + 1;
+      return true;
+    }
+    return false;
+  }
+
+  expect(v: string): Tok {
+    if (!this.at_punct(v)) {
+      const tok = this.peek();
+      throw new SyntaxIssue("Expected '" + v + "' but found " + describe(tok), tok.line, tok.col);
+    }
+    return this.next();
+  }
+
+  expect_word(v: string): Tok {
+    if (!this.at_word(v)) {
+      const tok = this.peek();
+      throw new SyntaxIssue("Expected '" + v + "' but found " + describe(tok), tok.line, tok.col);
+    }
+    return this.next();
+  }
+
+  // A semicolon, or the end of a statement the reference allows: a newline, `}` or end of input.
+  semicolon(): void {
+    if (this.eat("punct", ";")) {
+      return;
+    }
+    const tok = this.peek();
+    if (tok.t == "eof" || (tok.t == "punct" && tok.v == "}") || tok.nl) {
+      return;
+    }
+    throw new SyntaxIssue("Expected ';' but found " + describe(tok), tok.line, tok.col);
+  }
+
+  identifier(): string {
+    const tok = this.peek();
+    if (tok.t != "ident") {
+      throw new SyntaxIssue("Expected a name but found " + describe(tok), tok.line, tok.col);
+    }
+    const word = tok.v as string;
+    if (is_keyword(word)) {
+      throw new SyntaxIssue("'" + word + "' is a reserved word", tok.line, tok.col);
+    }
+    this.i = this.i + 1;
+    return word;
+  }
+
+  program(): Node {
+    const p = mk("program", 1, 1);
+    // Directives first: "use strict" is the reference's one directive with meaning here.
+    while (this.peek().t == "str") {
+      const tok = this.peek();
+      const after = this.peek_at(1);
+      const ends = after.t == "eof" || (after.t == "punct" && (after.v == ";" || after.v == "}")) || after.nl;
+      if (!ends) {
+        break;
+      }
+      if (tok.v == "use strict") {
+        this.strict = true;
+      }
+      this.next();
+      this.semicolon();
+    }
+    p.n = this.strict ? 1 : 0;
+    while (this.peek().t != "eof") {
+      p.list.push(this.statement());
+    }
+    return p;
+  }
+
+  statement(): Node {
+    const tok = this.peek();
+    if (tok.t == "punct") {
+      const v = tok.v as string;
+      if (v == "{") {
+        return this.block();
+      }
+      if (v == ";") {
+        this.next();
+        return mk("empty", tok.line, tok.col);
+      }
+    }
+    if (tok.t == "ident") {
+      const w = tok.v as string;
+      if (w == "var" || w == "let" || w == "const") {
+        if (w == "let") {
+          const after = this.peek_at(1);
+          if (!(after.t == "ident") ) {
+            return this.expression_statement();
+          }
+        }
+        const d = this.var_decl();
+        this.semicolon();
+        return d;
+      }
+      if (w == "function") {
+        return this.function_declaration();
+      }
+      if (w == "if") {
+        return this.if_statement();
+      }
+      if (w == "while") {
+        return this.while_statement();
+      }
+      if (w == "do") {
+        return this.do_statement();
+      }
+      if (w == "for") {
+        return this.for_statement();
+      }
+      if (w == "return") {
+        this.next();
+        const r = mk("return", tok.line, tok.col);
+        const after = this.peek();
+        const bare = after.t == "eof" || after.nl || (after.t == "punct" && after.v == ";") || (after.t == "punct" && after.v == "}");
+        if (!bare) {
+          r.a = this.expression();
+        }
+        this.semicolon();
+        return r;
+      }
+      if (w == "throw") {
+        this.next();
+        if (this.peek().nl) {
+          const t2 = this.peek();
+          throw new SyntaxIssue("A newline is not allowed after 'throw'", t2.line, t2.col);
+        }
+        const r = mk("throw", tok.line, tok.col);
+        r.a = this.expression();
+        this.semicolon();
+        return r;
+      }
+      if (w == "break" || w == "continue") {
+        this.next();
+        const r = mk(w, tok.line, tok.col);
+        const after = this.peek();
+        if (after.t == "ident" && !after.nl) {
+          r.s = after.v as string;
+          this.next();
+        }
+        this.semicolon();
+        return r;
+      }
+      if (w == "try") {
+        return this.try_statement();
+      }
+      if (w == "class") {
+        throw new SyntaxIssue("Class declarations are not supported", tok.line, tok.col);
+      }
+      if (w == "switch") {
+        throw new SyntaxIssue("switch statements are not supported", tok.line, tok.col);
+      }
+      if (w == "with") {
+        throw new SyntaxIssue("'with' is not supported", tok.line, tok.col);
+      }
+      if (w == "debugger") {
+        this.next();
+        this.semicolon();
+        return mk("empty", tok.line, tok.col);
+      }
+      if (w == "import" || (w == "export")) {
+        throw new SyntaxIssue("Modules are not supported", tok.line, tok.col);
+      }
+      // A label: `name :` where the colon is not part of a conditional.
+      if (!is_keyword(w) && this.peek_at(1).t == "punct" && this.peek_at(1).v == ":") {
+        this.next();
+        this.next();
+        const l = mk("label", tok.line, tok.col);
+        l.s = w;
+        l.a = this.statement();
+        return l;
+      }
+    }
+    return this.expression_statement();
+  }
+
+  expression_statement(): Node {
+    const tok = this.peek();
+    const e = mk("exprstmt", tok.line, tok.col);
+    e.a = this.expression();
+    this.semicolon();
+    return e;
+  }
+
+  block(): Node {
+    const tok = this.expect("{");
+    const b = mk("block", tok.line, tok.col);
+    while (!this.at_punct("}")) {
+      if (this.peek().t == "eof") {
+        const t2 = this.peek();
+        throw new SyntaxIssue("Expected '}' but found end of input", t2.line, t2.col);
+      }
+      b.list.push(this.statement());
+    }
+    this.expect("}");
+    return b;
+  }
+
+  var_decl_require(require_value: boolean): Node {
+    const tok = this.next();
+    const d = mk("var", tok.line, tok.col);
+    d.s = tok.v as string;
+    while (true) {
+      const dtok = this.peek();
+      const one = mk("decl", dtok.line, dtok.col);
+      one.s = this.identifier();
+      if (this.eat("punct", "=")) {
+        one.a = this.assignment();
+      } else if (d.s == "const" && require_value) {
+        throw new SyntaxIssue("A const declaration needs a value", dtok.line, dtok.col);
+      }
+      d.list.push(one);
+      if (!this.eat("punct", ",")) {
+        break;
+      }
+    }
+    return d;
+  }
+
+  var_decl(): Node {
+    return this.var_decl_require(true);
+  }
+
+  function_declaration(): Node {
+    const tok = this.expect_word("function");
+    const f = mk("fndecl", tok.line, tok.col);
+    f.s = this.identifier();
+    f.n = this.strict ? 1 : 0;
+    this.params_into(f);
+    f.a = this.block();
+    return f;
+  }
+
+  params_into(f: Node): void {
+    this.expect("(");
+    let first = true;
+    while (!this.at_punct(")")) {
+      if (!first) {
+        this.expect(",");
+      }
+      first = false;
+      if (this.at_punct("...")) {
+        const rtok = this.next();
+        const rest = mk("rest", rtok.line, rtok.col);
+        rest.s = this.identifier();
+        f.list.push(rest);
+        break;
+      }
+      const p = mk("param", this.peek().line, this.peek().col);
+      p.s = this.identifier();
+      if (this.eat("punct", "=")) {
+        p.a = this.assignment();
+      }
+      f.list.push(p);
+    }
+    this.expect(")");
+  }
+
+  if_statement(): Node {
+    const tok = this.next();
+    const n = mk("if", tok.line, tok.col);
+    this.expect("(");
+    n.a = this.expression();
+    this.expect(")");
+    n.b = this.statement();
+    if (this.at_word("else")) {
+      this.next();
+      n.c = this.statement();
+    }
+    return n;
+  }
+
+  while_statement(): Node {
+    const tok = this.next();
+    const n = mk("while", tok.line, tok.col);
+    this.expect("(");
+    n.a = this.expression();
+    this.expect(")");
+    n.b = this.statement();
+    return n;
+  }
+
+  do_statement(): Node {
+    const tok = this.next();
+    const n = mk("dowhile", tok.line, tok.col);
+    n.b = this.statement();
+    this.expect_word("while");
+    this.expect("(");
+    n.a = this.expression();
+    this.expect(")");
+    this.eat("punct", ";");
+    return n;
+  }
+
+  for_statement(): Node {
+    const tok = this.next();
+    this.expect("(");
+    let init: any = null;
+    let declKind = "";
+    if (this.at_punct(";")) {
+      init = null;
+    } else if (this.at_word("var") || this.at_word("let") || this.at_word("const")) {
+      declKind = this.peek().v;
+      const d = this.var_decl_require(false);
+      // for-of / for-in take one binding name, not a declaration list of values.
+      const after = this.peek();
+      if (after.t == "ident" && (after.v == "of" || after.v == "in")) {
+        const kw = after.v as string;
+        if (d.list.length != 1 || d.list[0].a != null) {
+          throw new SyntaxIssue("A for-" + kw + " binding takes one name", after.line, after.col);
+        }
+        this.next();
+        const loop = mk(kw == "of" ? "forof" : "forin", tok.line, tok.col);
+        loop.s = declKind;
+        loop.a = d.list[0];
+        loop.b = this.expression();
+        this.expect(")");
+        loop.list.push(this.statement());
+        return loop;
+      }
+      init = d;
+    } else {
+      const e = this.expression_no_in();
+      const after = this.peek();
+      if (after.t == "ident" && (after.v == "of" || after.v == "in")) {
+        const kw = after.v as string;
+        this.next();
+        const loop = mk(kw == "of" ? "forof" : "forin", tok.line, tok.col);
+        loop.s = "";
+        loop.a = e;
+        loop.b = this.expression();
+        this.expect(")");
+        loop.list.push(this.statement());
+        return loop;
+      }
+      init = e;
+    }
+    this.expect(";");
+    const n = mk("for", tok.line, tok.col);
+    n.a = init;
+    if (!this.at_punct(";")) {
+      n.b = this.expression();
+    }
+    this.expect(";");
+    if (!this.at_punct(")")) {
+      n.c = this.expression();
+    }
+    this.expect(")");
+    n.list.push(this.statement());
+    return n;
+  }
+
+  try_statement(): Node {
+    const tok = this.next();
+    const n = mk("try", tok.line, tok.col);
+    n.a = this.block();
+    if (this.at_word("catch")) {
+      this.next();
+      if (this.eat("punct", "(")) {
+        n.s = this.identifier();
+        this.expect(")");
+      }
+      n.b = this.block();
+    }
+    if (this.at_word("finally")) {
+      this.next();
+      n.c = this.block();
+    }
+    if (n.b == null && n.c == null) {
+      throw new SyntaxIssue("A try needs a catch or a finally", tok.line, tok.col);
+    }
+    return n;
+  }
+
+  expression(): Node {
+    const first = this.assignment();
+    if (!this.at_punct(",")) {
+      return first;
+    }
+    const seq = mk("seq", first.line, first.col);
+    seq.list.push(first);
+    while (this.eat("punct", ",")) {
+      seq.list.push(this.assignment());
+    }
+    return seq;
+  }
+
+  // A `for` initialiser: the comma operator is allowed but `in` ends the expression so that
+  // `for (a in b)` is a for-in and not an `in` expression.
+  expression_no_in(): Node {
+    const first = this.assignment_no_in();
+    if (!this.at_punct(",")) {
+      return first;
+    }
+    const seq = mk("seq", first.line, first.col);
+    seq.list.push(first);
+    while (this.eat("punct", ",")) {
+      seq.list.push(this.assignment_no_in());
+    }
+    return seq;
+  }
+
+  assignment(): Node {
+    return this.assignment_inner(true);
+  }
+
+  assignment_no_in(): Node {
+    return this.assignment_inner(false);
+  }
+
+  assignment_inner(allow_in: boolean): Node {
+    const tok = this.peek();
+    // An arrow function is an assignment-level form: `x => ...` or `(...) => ...`.
+    if (tok.t == "ident" && !is_keyword(tok.v)) {
+      const after = this.peek_at(1);
+      if (after.t == "punct" && after.v == "=>") {
+        this.next();
+        this.next();
+        return this.arrow_body([tok.v as string], tok);
+      }
+    }
+    if (tok.t == "punct" && tok.v == "(" && this.arrow_ahead()) {
+      const params: string[] = [];
+      this.next();
+      let first = true;
+      let rests: string = "";
+      while (!this.at_punct(")")) {
+        if (!first) {
+          this.expect(",");
+        }
+        first = false;
+        if (this.at_punct("...")) {
+          this.next();
+          rests = this.identifier();
+          break;
+        }
+        if (this.at_punct("{")) {
+          throw new SyntaxIssue("Destructuring parameters are not supported", tok.line, tok.col);
+        }
+        params.push(this.identifier());
+        if (this.eat("punct", "=")) {
+          throw new SyntaxIssue("Default parameters on an arrow are not supported", tok.line, tok.col);
+        }
+      }
+      this.expect(")");
+      this.expect("=>");
+      const fnode = this.arrow_body(params, tok);
+      if (rests != "") {
+        const r = mk("rest", tok.line, tok.col);
+        r.s = rests;
+        fnode.list.push(r);
+      }
+      return fnode;
+    }
+    const left = this.conditional(allow_in);
+    const t2 = this.peek();
+    if (t2.t == "punct") {
+      const op = t2.v as string;
+      if (op == "=" || op == "+=" || op == "-=" || op == "*=" || op == "/=" || op == "%=" || op == "**=" || op == "<<=" || op == ">>=" || op == ">>>=" || op == "&=" || op == "|=" || op == "^=" || op == "&&=" || op == "||=" || op == "??=") {
+        if (left.k != "ident" && left.k != "member") {
+          throw new SyntaxIssue("Invalid assignment target", t2.line, t2.col);
+        }
+        this.next();
+        const n = mk("assign", t2.line, t2.col);
+        n.s = op;
+        n.a = left;
+        n.b = this.assignment_inner(allow_in);
+        return n;
+      }
+    }
+    return left;
+  }
+
+  arrow_body(params: string[], tok: Tok): Node {
+    const fnode = mk("arrow", tok.line, tok.col);
+    let i = 0;
+    while (i < params.length) {
+      const p = mk("param", tok.line, tok.col);
+      p.s = params[i];
+      fnode.list.push(p);
+      i = i + 1;
+    }
+    fnode.n = 1;
+    if (this.at_punct("{")) {
+      fnode.a = this.block();
+    } else {
+      fnode.a = this.assignment();
+    }
+    return fnode;
+  }
+
+  // Is the `(` at the cursor a parameter list? Scan to its matching `)` and look for `=>`.
+  arrow_ahead(): boolean {
+    let depth = 0;
+    let j = this.i;
+    while (j < this.toks.length) {
+      const t = this.toks[j];
+      if (t.t == "punct") {
+        const v = t.v as string;
+        if (v == "(" || v == "[" || v == "{") {
+          depth = depth + 1;
+        } else if (v == ")" || v == "]" || v == "}") {
+          depth = depth - 1;
+          if (depth == 0) {
+            const after = this.toks[j + 1];
+            return after.t == "punct" && after.v == "=>";
+          }
+        }
+      }
+      j = j + 1;
+    }
+    return false;
+  }
+
+  conditional(allow_in: boolean): Node {
+    const test = this.binary(0, allow_in);
+    if (this.at_punct("?")) {
+      const q = this.next();
+      const n = mk("cond", q.line, q.col);
+      n.a = test;
+      n.b = this.assignment_inner(allow_in);
+      this.expect(":");
+      n.c = this.assignment_inner(allow_in);
+      return n;
+    }
+    return test;
+  }
+
+  binary(min_prec: number, allow_in: boolean): Node {
+    let left = this.unary();
+    let tok = this.peek();
+    let op = this.binary_op(tok, allow_in);
+    let prec = precedence(op);
+    while (prec >= min_prec && prec >= 0) {
+      this.next();
+      const next_min = op == "**" ? prec : prec + 1;
+      const right = this.binary(next_min, allow_in);
+      const logical = op == "&&" || op == "||" || op == "??";
+      const n = mk(logical ? "logical" : "binary", tok.line, tok.col);
+      n.s = op;
+      n.a = left;
+      n.b = right;
+      left = n;
+      tok = this.peek();
+      op = this.binary_op(tok, allow_in);
+      prec = precedence(op);
+    }
+    return left;
+  }
+
+  // The operator a token would read as, or "" when it is not one.
+  binary_op(tok: Tok, allow_in: boolean): string {
+    if (tok.t == "punct") {
+      return tok.v;
+    }
+    if (tok.t == "ident") {
+      const w = tok.v;
+      if (w == "instanceof") {
+        return "instanceof";
+      }
+      if (w == "in" && allow_in) {
+        return "in";
+      }
+    }
+    return "";
+  }
+
+  unary(): Node {
+    const tok = this.peek();
+    if (tok.t == "punct") {
+      const v = tok.v as string;
+      if (v == "!" || v == "~" || v == "+" || v == "-") {
+        this.next();
+        const n = mk("unary", tok.line, tok.col);
+        n.s = v;
+        n.a = this.unary();
+        return n;
+      }
+      if (v == "++" || v == "--") {
+        this.next();
+        const n = mk("update", tok.line, tok.col);
+        n.s = v;
+        n.n = 1;
+        n.a = this.unary();
+        return n;
+      }
+    }
+    if (tok.t == "ident") {
+      const w = tok.v as string;
+      if (w == "typeof" || w == "void" || w == "delete") {
+        this.next();
+        const n = mk("unary", tok.line, tok.col);
+        n.s = w;
+        n.a = this.unary();
+        return n;
+      }
+      if (w == "await") {
+        throw new SyntaxIssue("'await' is only allowed inside an async function", tok.line, tok.col);
+      }
+    }
+    return this.postfix();
+  }
+
+  postfix(): Node {
+    const e = this.call_expression();
+    const tok = this.peek();
+    if (tok.t == "punct" && (tok.v == "++" || tok.v == "--") && !tok.nl) {
+      this.next();
+      const n = mk("update", tok.line, tok.col);
+      n.s = tok.v as string;
+      n.n = 0;
+      n.a = e;
+      return n;
+    }
+    return e;
+  }
+
+  call_expression(): Node {
+    let e = this.primary();
+    while (true) {
+      const tok = this.peek();
+      if (tok.t == "punct") {
+        const v = tok.v as string;
+        if (v == ".") {
+          this.next();
+          const nameTok = this.peek();
+          let name = "";
+          if (nameTok.t == "ident") {
+            name = nameTok.v as string;
+            this.next();
+          } else {
+            throw new SyntaxIssue("Expected a property name", nameTok.line, nameTok.col);
+          }
+          const m = mk("member", tok.line, tok.col);
+          m.a = e;
+          m.s = name;
+          m.n = 0;
+          e = m;
+          continue;
+        }
+        if (v == "?.") {
+          this.next();
+          const m = mk("member", tok.line, tok.col);
+          m.a = e;
+          if (this.eat("punct", "(")) {
+            m.k = "optcall";
+            m.list = this.arguments_rest();
+          } else {
+            const nameTok = this.peek();
+            if (nameTok.t != "ident") {
+              throw new SyntaxIssue("Expected a property name", nameTok.line, nameTok.col);
+            }
+            this.next();
+            m.s = nameTok.v as string;
+          }
+          e = m;
+          continue;
+        }
+        if (v == "[") {
+          this.next();
+          const m = mk("member", tok.line, tok.col);
+          m.a = e;
+          m.b = this.expression();
+          m.n = 1;
+          this.expect("]");
+          e = m;
+          continue;
+        }
+        if (v == "(") {
+          this.next();
+          const c = mk("call", tok.line, tok.col);
+          c.a = e;
+          c.list = this.arguments_rest();
+          e = c;
+          continue;
+        }
+      }
+      return e;
+    }
+    return e;
+  }
+
+  arguments_rest(): any[] {
+    const out: any[] = [];
+    let first = true;
+    while (!this.at_punct(")")) {
+      if (!first) {
+        this.expect(",");
+      }
+      first = false;
+      if (this.at_punct("...")) {
+        const stok = this.next();
+        const sp = mk("spread", stok.line, stok.col);
+        sp.a = this.assignment();
+        out.push(sp);
+        continue;
+      }
+      out.push(this.assignment());
+    }
+    this.expect(")");
+    return out;
+  }
+
+  primary(): Node {
+    const tok = this.peek();
+    if (tok.t == "num") {
+      this.next();
+      const n = mk("num", tok.line, tok.col);
+      n.n = tok.v as number;
+      return n;
+    }
+    if (tok.t == "str") {
+      this.next();
+      const n = mk("str", tok.line, tok.col);
+      n.s = tok.v as string;
+      return n;
+    }
+    if (tok.t == "punct") {
+      const v = tok.v as string;
+      if (v == "(") {
+        this.next();
+        const e = this.expression();
+        this.expect(")");
+        return e;
+      }
+      if (v == "[") {
+        this.next();
+        const a = mk("array", tok.line, tok.col);
+        let first = true;
+        while (!this.at_punct("]")) {
+          if (!first) {
+            this.expect(",");
+          }
+          first = false;
+          if (this.at_punct("]")) {
+            break;
+          }
+          if (this.at_punct("...")) {
+            const stok = this.next();
+            const sp = mk("spread", stok.line, stok.col);
+            sp.a = this.assignment();
+            a.list.push(sp);
+            continue;
+          }
+          a.list.push(this.assignment());
+        }
+        this.expect("]");
+        return a;
+      }
+      if (v == "{") {
+        return this.object_literal();
+      }
+    }
+    if (tok.t == "ident") {
+      const w = tok.v as string;
+      if (w == "true" || w == "false") {
+        this.next();
+        const n = mk("bool", tok.line, tok.col);
+        n.n = w == "true" ? 1 : 0;
+        return n;
+      }
+      if (w == "null") {
+        this.next();
+        return mk("null", tok.line, tok.col);
+      }
+      if (w == "this") {
+        this.next();
+        return mk("this", tok.line, tok.col);
+      }
+      if (w == "function") {
+        return this.function_expression();
+      }
+      if (w == "new") {
+        this.next();
+        const n = mk("new", tok.line, tok.col);
+        n.a = this.member_only();
+        if (this.at_punct("(")) {
+          this.next();
+          n.list = this.arguments_rest();
+        }
+        return n;
+      }
+      if (w == "class") {
+        throw new SyntaxIssue("Class expressions are not supported", tok.line, tok.col);
+      }
+      if (w == "async") {
+        throw new SyntaxIssue("async functions are not supported; a host call suspends the run itself", tok.line, tok.col);
+      }
+      if (is_keyword(w)) {
+        throw new SyntaxIssue("'" + w + "' is a reserved word", tok.line, tok.col);
+      }
+      this.next();
+      const n = mk("ident", tok.line, tok.col);
+      n.s = w;
+      return n;
+    }
+    throw new SyntaxIssue("Unexpected " + describe(tok), tok.line, tok.col);
+  }
+
+  // After `new`, only member accesses bind tighter than the argument list.
+  member_only(): Node {
+    let e = this.primary();
+    while (true) {
+      if (this.at_punct(".")) {
+        const tok = this.next();
+        const nameTok = this.peek();
+        if (nameTok.t != "ident") {
+          throw new SyntaxIssue("Expected a property name", nameTok.line, nameTok.col);
+        }
+        this.next();
+        const m = mk("member", tok.line, tok.col);
+        m.a = e;
+        m.s = nameTok.v as string;
+        e = m;
+        continue;
+      }
+      if (this.at_punct("[")) {
+        const tok = this.next();
+        const m = mk("member", tok.line, tok.col);
+        m.a = e;
+        m.b = this.expression();
+        m.n = 1;
+        this.expect("]");
+        e = m;
+        continue;
+      }
+      return e;
+    }
+    return e;
+  }
+
+  function_expression(): Node {
+    const tok = this.expect_word("function");
+    const f = mk("func", tok.line, tok.col);
+    const nameTok = this.peek();
+    if (nameTok.t == "ident" && !is_keyword(nameTok.v)) {
+      f.s = nameTok.v as string;
+      this.next();
+    }
+    this.params_into(f);
+    f.a = this.block();
+    return f;
+  }
+
+  object_literal(): Node {
+    const tok = this.expect("{");
+    const o = mk("object", tok.line, tok.col);
+    let first = true;
+    while (!this.at_punct("}")) {
+      if (!first) {
+        this.expect(",");
+        if (this.at_punct("}")) {
+          break;
+        }
+      }
+      first = false;
+      const ptok = this.peek();
+      if (this.at_punct("...")) {
+        this.next();
+        const p = mk("prop", ptok.line, ptok.col);
+        p.n = 3;
+        p.a = this.assignment();
+        o.list.push(p);
+        continue;
+      }
+      const p = mk("prop", ptok.line, ptok.col);
+      let key = "";
+      if (ptok.t == "ident") {
+        key = ptok.v as string;
+        this.next();
+      } else if (ptok.t == "str") {
+        key = ptok.v as string;
+        this.next();
+      } else if (ptok.t == "num") {
+        key = number_key(ptok.v);
+        this.next();
+      } else if (ptok.t == "punct" && ptok.v == "[") {
+        this.next();
+        const computed = this.assignment();
+        this.expect("]");
+        p.n = 4;
+        p.b = computed;
+        this.expect(":");
+        p.a = this.assignment();
+        o.list.push(p);
+        continue;
+      } else {
+        throw new SyntaxIssue("Expected a property name", ptok.line, ptok.col);
+      }
+      p.s = key;
+      if (this.eat("punct", ":")) {
+        p.n = 0;
+        p.a = this.assignment();
+      } else if (this.at_punct("(")) {
+        const method = mk("func", ptok.line, ptok.col);
+        method.s = key;
+        this.params_into(method);
+        method.a = this.block();
+        p.n = 2;
+        p.a = method;
+      } else {
+        p.n = 1;
+        const shorthand = mk("ident", ptok.line, ptok.col);
+        shorthand.s = key;
+        p.a = shorthand;
+      }
+      o.list.push(p);
+    }
+    this.expect("}");
+    return o;
+  }
+}
+
+fn number_key(n: number): string {
+  return String(n);
+}
+
+fn is_keyword(w: string): boolean {
+  let i = 0;
+  while (i < KEYWORDS.length) {
+    if (KEYWORDS[i] == w) {
+      return true;
+    }
+    i = i + 1;
+  }
+  return false;
+}
+
+fn precedence(op: string): number {
+  if (op == "??") {
+    return 1;
+  }
+  if (op == "||") {
+    return 2;
+  }
+  if (op == "&&") {
+    return 3;
+  }
+  if (op == "|") {
+    return 4;
+  }
+  if (op == "^") {
+    return 5;
+  }
+  if (op == "&") {
+    return 6;
+  }
+  if (op == "==" || op == "!=" || op == "===" || op == "!==") {
+    return 7;
+  }
+  if (op == "<" || op == ">" || op == "<=" || op == ">=" || op == "instanceof" || op == "in") {
+    return 8;
+  }
+  if (op == "<<" || op == ">>" || op == ">>>") {
+    return 9;
+  }
+  if (op == "+" || op == "-") {
+    return 10;
+  }
+  if (op == "*" || op == "/" || op == "%") {
+    return 11;
+  }
+  if (op == "**") {
+    return 12;
+  }
+  return -1;
+}
+
+export fn describe(tok: Tok): string {
+  if (tok.t == "eof") {
+    return "end of input";
+  }
+  if (tok.t == "punct") {
+    return "'" + tok.v + "'";
+  }
+  if (tok.t == "str") {
+    return "the string \"" + tok.v + "\"";
+  }
+  if (tok.t == "num") {
+    return "the number " + String(tok.v);
+  }
+  return "'" + tok.v + "'";
+}
+
+export fn parse(src: string): Node {
+  const p = new Parser();
+  p.toks = tokenize(src);
+  return p.program();
+}

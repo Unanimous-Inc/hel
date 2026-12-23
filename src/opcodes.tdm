@@ -1,0 +1,156 @@
+// hel -- the bytecode an expression tree compiles to. One opcode per line, with its operands named,
+// because a suspended run is only as readable as the code it stopped in.
+
+export const OP_PUSH: number = 1;
+export const OP_POP: number = 2;
+export const OP_DUP: number = 3;
+export const OP_LOAD: number = 4;
+export const OP_STORE: number = 5;
+export const OP_DECLARE: number = 6;
+export const OP_MAKE_FUNC: number = 7;
+export const OP_GET_PROP: number = 8;
+export const OP_SET_PROP: number = 9;
+export const OP_GET_INDEX: number = 10;
+export const OP_SET_INDEX: number = 11;
+export const OP_NEW_OBJ: number = 12;
+export const OP_NEW_ARR: number = 13;
+export const OP_ARR_PUSH: number = 14;
+export const OP_ARR_SPREAD: number = 15;
+export const OP_OBJ_SET: number = 16;
+export const OP_OBJ_SPREAD: number = 17;
+export const OP_CALL: number = 18;
+export const OP_CALL_METHOD: number = 19;
+export const OP_OPT_CALL: number = 20;
+export const OP_RETURN: number = 21;
+export const OP_JMP: number = 22;
+export const OP_JMP_IF_FALSE: number = 23;
+export const OP_JMP_IF_TRUE_POP: number = 24;
+export const OP_JMP_IF_FALSE_POP: number = 25;
+export const OP_JMP_IF_NOT_NULLISH_POP: number = 26;
+
+export const OP_ADD: number = 30;
+export const OP_SUB: number = 31;
+export const OP_MUL: number = 32;
+export const OP_DIV: number = 33;
+export const OP_MOD: number = 34;
+export const OP_POW: number = 35;
+export const OP_EQ: number = 36;
+export const OP_NE: number = 37;
+export const OP_SEQ: number = 38;
+export const OP_SNEQ: number = 39;
+export const OP_LT: number = 40;
+export const OP_LE: number = 41;
+export const OP_GT: number = 42;
+export const OP_GE: number = 43;
+export const OP_BAND: number = 44;
+export const OP_BOR: number = 45;
+export const OP_BXOR: number = 46;
+export const OP_SHL: number = 47;
+export const OP_SHR: number = 48;
+export const OP_USHR: number = 49;
+
+export const OP_NEG: number = 50;
+export const OP_POS: number = 51;
+export const OP_NOT: number = 52;
+export const OP_BITNOT: number = 53;
+export const OP_TYPEOF: number = 54;
+export const OP_VOID: number = 55;
+export const OP_LOAD_THIS: number = 56;
+export const OP_THROW: number = 57;
+export const OP_TRY: number = 58;
+export const OP_POP_HANDLER: number = 59;
+export const OP_SET_COMPLETION: number = 60;
+export const OP_FINALLY_END: number = 61;
+export const OP_ITER: number = 62;
+export const OP_ITER_NEXT: number = 63;
+export const OP_ITER_CLOSE: number = 64;
+export const OP_PUSH_UNDEF: number = 65;
+export const OP_PUSH_NULL: number = 66;
+export const OP_REST: number = 67;
+export const OP_NEW: number = 68;
+export const OP_IN: number = 69;
+export const OP_INSTANCEOF: number = 70;
+export const OP_NOP: number = 71;
+export const OP_OBJ_GET_THIS: number = 72;
+export const OP_JMP_IF_NOT_UNDEFINED: number = 73;
+export const OP_TO_STRING_KEY: number = 74;
+export const OP_TYPEOF_NAME: number = 75;
+export const OP_DELETE: number = 76;
+export const OP_JMP_IF_TRUE: number = 77;
+
+export fn opcode_name(op: number): string {
+  if (op == OP_PUSH) { return "PUSH"; }
+  if (op == OP_POP) { return "POP"; }
+  if (op == OP_DUP) { return "DUP"; }
+  if (op == OP_LOAD) { return "LOAD"; }
+  if (op == OP_STORE) { return "STORE"; }
+  if (op == OP_DECLARE) { return "DECLARE"; }
+  if (op == OP_MAKE_FUNC) { return "MAKE_FUNC"; }
+  if (op == OP_GET_PROP) { return "GET_PROP"; }
+  if (op == OP_SET_PROP) { return "SET_PROP"; }
+  if (op == OP_GET_INDEX) { return "GET_INDEX"; }
+  if (op == OP_SET_INDEX) { return "SET_INDEX"; }
+  if (op == OP_NEW_OBJ) { return "NEW_OBJ"; }
+  if (op == OP_NEW_ARR) { return "NEW_ARR"; }
+  if (op == OP_ARR_PUSH) { return "ARR_PUSH"; }
+  if (op == OP_ARR_SPREAD) { return "ARR_SPREAD"; }
+  if (op == OP_OBJ_SET) { return "OBJ_SET"; }
+  if (op == OP_OBJ_SPREAD) { return "OBJ_SPREAD"; }
+  if (op == OP_CALL) { return "CALL"; }
+  if (op == OP_CALL_METHOD) { return "CALL_METHOD"; }
+  if (op == OP_OPT_CALL) { return "OPT_CALL"; }
+  if (op == OP_RETURN) { return "RETURN"; }
+  if (op == OP_JMP) { return "JMP"; }
+  if (op == OP_JMP_IF_FALSE) { return "JMP_IF_FALSE"; }
+  if (op == OP_JMP_IF_TRUE_POP) { return "JMP_IF_TRUE_POP"; }
+  if (op == OP_JMP_IF_FALSE_POP) { return "JMP_IF_FALSE_POP"; }
+  if (op == OP_JMP_IF_NOT_NULLISH_POP) { return "JMP_IF_NOT_NULLISH_POP"; }
+  if (op == OP_ADD) { return "ADD"; }
+  if (op == OP_SUB) { return "SUB"; }
+  if (op == OP_MUL) { return "MUL"; }
+  if (op == OP_DIV) { return "DIV"; }
+  if (op == OP_MOD) { return "MOD"; }
+  if (op == OP_POW) { return "POW"; }
+  if (op == OP_EQ) { return "EQ"; }
+  if (op == OP_NE) { return "NE"; }
+  if (op == OP_SEQ) { return "SEQ"; }
+  if (op == OP_SNEQ) { return "SNEQ"; }
+  if (op == OP_LT) { return "LT"; }
+  if (op == OP_LE) { return "LE"; }
+  if (op == OP_GT) { return "GT"; }
+  if (op == OP_GE) { return "GE"; }
+  if (op == OP_BAND) { return "BAND"; }
+  if (op == OP_BOR) { return "BOR"; }
+  if (op == OP_BXOR) { return "BXOR"; }
+  if (op == OP_SHL) { return "SHL"; }
+  if (op == OP_SHR) { return "SHR"; }
+  if (op == OP_USHR) { return "USHR"; }
+  if (op == OP_NEG) { return "NEG"; }
+  if (op == OP_POS) { return "POS"; }
+  if (op == OP_NOT) { return "NOT"; }
+  if (op == OP_BITNOT) { return "BITNOT"; }
+  if (op == OP_TYPEOF) { return "TYPEOF"; }
+  if (op == OP_VOID) { return "VOID"; }
+  if (op == OP_LOAD_THIS) { return "LOAD_THIS"; }
+  if (op == OP_THROW) { return "THROW"; }
+  if (op == OP_TRY) { return "TRY"; }
+  if (op == OP_POP_HANDLER) { return "POP_HANDLER"; }
+  if (op == OP_SET_COMPLETION) { return "SET_COMPLETION"; }
+  if (op == OP_FINALLY_END) { return "FINALLY_END"; }
+  if (op == OP_ITER) { return "ITER"; }
+  if (op == OP_ITER_NEXT) { return "ITER_NEXT"; }
+  if (op == OP_ITER_CLOSE) { return "ITER_CLOSE"; }
+  if (op == OP_PUSH_UNDEF) { return "PUSH_UNDEF"; }
+  if (op == OP_PUSH_NULL) { return "PUSH_NULL"; }
+  if (op == OP_REST) { return "REST"; }
+  if (op == OP_NEW) { return "NEW"; }
+  if (op == OP_IN) { return "IN"; }
+  if (op == OP_INSTANCEOF) { return "INSTANCEOF"; }
+  if (op == OP_NOP) { return "NOP"; }
+  if (op == OP_JMP_IF_NOT_UNDEFINED) { return "JMP_IF_NOT_UNDEFINED"; }
+  if (op == OP_TO_STRING_KEY) { return "TO_STRING_KEY"; }
+  if (op == OP_TYPEOF_NAME) { return "TYPEOF_NAME"; }
+  if (op == OP_DELETE) { return "DELETE"; }
+  if (op == OP_JMP_IF_TRUE) { return "JMP_IF_TRUE"; }
+  return "OP_" + String(op);
+}

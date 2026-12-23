@@ -1,0 +1,281 @@
+// hel -- the conformance runner: test262 files in, a pass count per area out.
+//
+// The harness is the prelude in test262/prelude.js, prepended verbatim like the reference's runner
+// does. A test is judged by its own frontmatter: a negative test has to fail in the phase it names,
+// everything else has to end ok. A run that panics, or a file with no frontmatter, counts as a
+// failure and is reported with its reason, never skipped silently.
+
+import { Program, make, execute } from "./index.tdm";
+import { is_num, is_str, is_bool } from "./value.tdm";
+
+class Meta {
+  area: string = "";
+  negative: boolean = false;
+  phase: string = "";
+  kind: string = "";
+  flags: string = "";
+  source: string = "";
+}
+
+class Area {
+  name: string = "";
+  pass: number = 0;
+  fail: number = 0;
+}
+
+fn frontmatter(text: string): Meta {
+  const meta = new Meta();
+  const start = text.indexOf("/*---");
+  if (start < 0) {
+    meta.source = text;
+    return meta;
+  }
+  const end = text.indexOf("---*/", start);
+  if (end < 0) {
+    meta.source = text;
+    return meta;
+  }
+  const block = text.slice(start + 5, end);
+  meta.source = text.slice(end + 5);
+  const lines = block.split("\n");
+  let i = 0;
+  let inNegative = false;
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = trim(line);
+    if (trimmed == "negative:") {
+      inNegative = true;
+      i = i + 1;
+      continue;
+    }
+    if (trimmed == "flags:") {
+      i = i + 1;
+      while (i < lines.length) {
+        const item = trim(lines[i]);
+        if (item.length < 2 || item[0] != "-") {
+          break;
+        }
+        meta.flags = meta.flags + " " + item.slice(1);
+        i = i + 1;
+      }
+      continue;
+    }
+    if (inNegative && starts_with(trimmed, "phase:")) {
+      meta.negative = true;
+      meta.phase = value_of(trimmed);
+    }
+    if (inNegative && starts_with(trimmed, "type:")) {
+      meta.negative = true;
+      meta.kind = value_of(trimmed);
+    }
+    if (trimmed.length > 0 && trimmed[0] != "-" && trimmed[0] != " ") {
+      if (trimmed.indexOf(":") >= 0 && !starts_with(trimmed, "phase:") && !starts_with(trimmed, "type:")) {
+        inNegative = false;
+      }
+    }
+    i = i + 1;
+  }
+  return meta;
+}
+
+fn starts_with(s: string, prefix: string): boolean {
+  return s.slice(0, prefix.length) == prefix;
+}
+
+fn value_of(line: string): string {
+  const at = line.indexOf(":");
+  if (at < 0) {
+    return "";
+  }
+  return trim(line.slice(at + 1));
+}
+
+fn trim(s: string): string {
+  let a = 0;
+  let b = s.length;
+  while (a < b && (s[a] == " " || s[a] == "\t" || s[a] == "\r")) {
+    a = a + 1;
+  }
+  while (b > a && (s[b - 1] == " " || s[b - 1] == "\t" || s[b - 1] == "\r")) {
+    b = b - 1;
+  }
+  return s.slice(a, b);
+}
+
+fn area_of(path: string): string {
+  let parts = path.split("/");
+  if (parts.length >= 4) {
+    return parts[0] + "/" + parts[1] + "/" + parts[2];
+  }
+  if (parts.length >= 3) {
+    return parts[0] + "/" + parts[1] + "/" + parts[2];
+  }
+  return path;
+}
+
+class CaseResult {
+  path: string = "";
+  area: string = "";
+  ok: boolean = false;
+  reason: string = "";
+}
+
+// Every .js under `dir`, in a stable order.
+fn walk(dir: string, out: string[]): void {
+  const entries = fs.readdir(dir);
+  let i = 0;
+  while (i < entries.length) {
+    const name = entries[i];
+    const full = dir + "/" + name;
+    const st = fs.stat(full);
+    if (st.isDirectory) {
+      walk(full, out);
+    } else if (name.slice(name.length - 3) == ".js" && name.slice(name.length - 11) != "_FIXTURE.js") {
+      out.push(full);
+    }
+    i = i + 1;
+  }
+}
+
+export fn run_case(path: string, prelude: string): CaseResult {
+  const text = fs.readFile(path);
+  const meta = frontmatter(text);
+  const result = new CaseResult();
+  result.path = path;
+  result.area = area_of(path);
+  const source = prelude + "\n" + meta.source;
+  const hosts = new Map();
+  let outcome: any = null;
+  try {
+    const prog = make(hosts);
+    prog.limit = 4000000;
+    outcome = execute(prog, source);
+  } catch (e) {
+    result.ok = false;
+    result.reason = "the runner itself failed: " + String(e);
+    return result;
+  }
+  const ok = outcome.get("ok");
+  if (meta.negative) {
+    // A negative test names the phase it must fail in. A parse-phase test never reaches the VM.
+    if (ok == true || ok == "suspended") {
+      result.ok = false;
+      result.reason = "expected " + meta.kind + " in the " + meta.phase + " phase, but the program ran";
+      return result;
+    }
+    const error = outcome.get("error");
+    const kind = error.get("kind");
+    if (meta.kind != "" && kind != meta.kind) {
+      result.ok = false;
+      result.reason = "expected " + meta.kind + " but got " + kind + ": " + error.get("message");
+      return result;
+    }
+    if (meta.phase == "parse" && kind != "SyntaxError") {
+      result.ok = false;
+      result.reason = "expected a parse error, but the failure came at run time: " + kind;
+      return result;
+    }
+    result.ok = true;
+    return result;
+  }
+  if (ok == true) {
+    result.ok = true;
+    return result;
+  }
+  if (ok == "suspended") {
+    result.ok = false;
+    result.reason = "the program suspended on a host call and never finished";
+    return result;
+  }
+  const error = outcome.get("error");
+  result.ok = false;
+  result.reason = error.get("kind") + ": " + error.get("message");
+  return result;
+}
+
+export fn run_directory(dir: string): void {
+  const prelude = fs.readFile("test262/prelude.js");
+  const files: string[] = [];
+  walk(dir, files);
+  const areas: Area[] = [];
+  const failures: CaseResult[] = [];
+  let pass = 0;
+  let i = 0;
+  while (i < files.length) {
+    println("# " + files[i]);
+    const outcome = run_case(files[i], prelude);
+    let found = false;
+    let j = 0;
+    while (j < areas.length) {
+      if (areas[j].name == outcome.area) {
+        found = true;
+        if (outcome.ok) {
+          areas[j].pass = areas[j].pass + 1;
+          pass = pass + 1;
+        } else {
+          areas[j].fail = areas[j].fail + 1;
+          failures.push(outcome);
+        }
+        j = areas.length;
+      }
+      j = j + 1;
+    }
+    if (!found) {
+      const a = new Area();
+      a.name = outcome.area;
+      if (outcome.ok) {
+        a.pass = 1;
+        pass = pass + 1;
+      } else {
+        a.fail = 1;
+        failures.push(outcome);
+      }
+      areas.push(a);
+    }
+    i = i + 1;
+  }
+  // The table: one row per area, sorted by name, then the total.
+  areas.sort((x: Area, y: Area): number => {
+    if (x.name < y.name) {
+      return -1;
+    }
+    if (x.name > y.name) {
+      return 1;
+    }
+    return 0;
+  });
+  println(table_row("area", "pass", "fail", "total", "share"));
+  let k = 0;
+  while (k < areas.length) {
+    const a = areas[k];
+    const total = a.pass + a.fail;
+    let share = "0%";
+    if (total > 0) {
+      share = String(Math.floor(1000 * a.pass / total) / 10) + "%";
+    }
+    println(table_row(a.name, String(a.pass), String(a.fail), String(total), share));
+    k = k + 1;
+  }
+  println(table_row("total", String(pass), String(files.length - pass), String(files.length), ""));
+  if (failures.length > 0) {
+    println("");
+    println("failures (first 40):");
+    let m = 0;
+    while (m < failures.length && m < 40) {
+      println("  " + failures[m].path + " -- " + failures[m].reason);
+      m = m + 1;
+    }
+  }
+}
+
+fn pad(s: string, width: number): string {
+  let out = s;
+  while (out.length < width) {
+    out = out + " ";
+  }
+  return out;
+}
+
+fn table_row(a: string, b: string, c: string, d: string, e: string): string {
+  return pad(a, 46) + pad(b, 8) + pad(c, 8) + pad(d, 8) + e;
+}

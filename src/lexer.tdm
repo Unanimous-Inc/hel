@@ -1,0 +1,412 @@
+// hel -- the lexer for the reference's source language.
+
+import { is_js_space } from "./value.tdm";
+
+export class SyntaxIssue {
+  message: string = "";
+  line: number = 1;
+  col: number = 1;
+
+  constructor(message: string, line: number, col: number) {
+    this.message = message;
+    this.line = line;
+    this.col = col;
+  }
+}
+
+export class Tok {
+  t: string = "";
+  v: any = null;
+  line: number = 1;
+  col: number = 1;
+  nl: boolean = false;
+}
+
+const PUNCT: string[] = [
+  ">>>=", "...", "===", "!==", "**=", "<<=", ">>=", ">>>", "&&=", "||=", "??=",
+  "=>", "==", "!=", "<=", ">=", "&&", "||", "??", "?.", "++", "--", "+=", "-=", "*=", "/=",
+  "%=", "&=", "|=", "^=", "<<", ">>", "**",
+  "{", "}", "(", ")", "[", "]", ";", ",", "<", ">", "+", "-", "*", "/", "%", "&", "|", "^",
+  "!", "~", "?", ":", "=", ".", "#", "@",
+];
+
+fn is_digit(ch: string): boolean {
+  return ch >= "0" && ch <= "9";
+}
+
+fn is_hex(ch: string): boolean {
+  return (ch >= "0" && ch <= "9") || (ch >= "a" && ch <= "f") || (ch >= "A" && ch <= "F");
+}
+
+fn is_id_start(ch: string): boolean {
+  if (ch == "$" || ch == "_" || ch == "\\") {
+    return true;
+  }
+  if (ch >= "a" && ch <= "z") {
+    return true;
+  }
+  if (ch >= "A" && ch <= "Z") {
+    return true;
+  }
+  return ch.codePointAt(0) > 127;
+}
+
+fn is_id_part(ch: string): boolean {
+  return is_id_start(ch) || is_digit(ch);
+}
+
+export fn tokenize(src: string): Tok[] {
+  const out: Tok[] = [];
+  let i = 0;
+  let line = 1;
+  let col = 1;
+  let nl = false;
+  const n = src.length;
+
+  while (i < n) {
+    const ch = src[i];
+    // Whitespace, and the newline that ends an automatic-semicolon window.
+    if (ch == "\n") {
+      nl = true;
+      i = i + 1;
+      line = line + 1;
+      col = 1;
+      continue;
+    }
+    if (ch == "\r" || is_js_space(ch)) {
+      i = i + 1;
+      col = col + 1;
+      continue;
+    }
+    // Comments.
+    if (ch == "/" && i + 1 < n && src[i + 1] == "/") {
+      i = i + 2;
+      while (i < n && src[i] != "\n") {
+        i = i + 1;
+      }
+      continue;
+    }
+    if (ch == "/" && i + 1 < n && src[i + 1] == "*") {
+      const startLine = line;
+      const startCol = col;
+      i = i + 2;
+      col = col + 2;
+      let closed = false;
+      while (i < n) {
+        if (src[i] == "*" && i + 1 < n && src[i + 1] == "/") {
+          i = i + 2;
+          col = col + 2;
+          closed = true;
+          break;
+        }
+        if (src[i] == "\n") {
+          nl = true;
+          line = line + 1;
+          col = 1;
+          i = i + 1;
+          continue;
+        }
+        i = i + 1;
+        col = col + 1;
+      }
+      if (!closed) {
+        throw new SyntaxIssue("Unterminated comment", startLine, startCol);
+      }
+      continue;
+    }
+
+    const startLine = line;
+    const startCol = col;
+    const t = new Tok();
+    t.line = startLine;
+    t.col = startCol;
+    t.nl = nl;
+    nl = false;
+
+    // Strings.
+    if (ch == "\"" || ch == "'") {
+      const quote = ch;
+      i = i + 1;
+      col = col + 1;
+      let s = "";
+      let closed = false;
+      while (i < n) {
+        const c = src[i];
+        if (c == quote) {
+          i = i + 1;
+          col = col + 1;
+          closed = true;
+          break;
+        }
+        if (c == "\n") {
+          break;
+        }
+        if (c == "\\") {
+          i = i + 1;
+          col = col + 1;
+          const r = read_escape(src, i, line, col);
+          s = s + r.s;
+          i = r.next;
+          col = col + r.consumed;
+          continue;
+        }
+        s = s + c;
+        i = i + 1;
+        col = col + 1;
+      }
+      if (!closed) {
+        throw new SyntaxIssue("Unterminated string literal", startLine, startCol);
+      }
+      t.t = "str";
+      t.v = s;
+      out.push(t);
+      continue;
+    }
+
+    // Numbers.
+    if (is_digit(ch) || (ch == "." && i + 1 < n && is_digit(src[i + 1]))) {
+      let j = i;
+      let raw = "";
+      if (ch == "0" && j + 1 < n) {
+        const k = src[j + 1];
+        if (k == "x" || k == "X") {
+          j = j + 2;
+          let hex = "";
+          while (j < n && is_hex(src[j])) {
+            hex = hex + src[j];
+            j = j + 1;
+          }
+          if (hex == "") {
+            throw new SyntaxIssue("Expected a hexadecimal digit", startLine, startCol);
+          }
+          raw = String(parseInt(hex, 16));
+        } else if (k == "b" || k == "B") {
+          j = j + 2;
+          let bits = "";
+          while (j < n && (src[j] == "0" || src[j] == "1")) {
+            bits = bits + src[j];
+            j = j + 1;
+          }
+          if (bits == "") {
+            throw new SyntaxIssue("Expected a binary digit", startLine, startCol);
+          }
+          raw = String(parseInt(bits, 2));
+        } else if (k == "o" || k == "O") {
+          j = j + 2;
+          let oct = "";
+          while (j < n && src[j] >= "0" && src[j] <= "7") {
+            oct = oct + src[j];
+            j = j + 1;
+          }
+          if (oct == "") {
+            throw new SyntaxIssue("Expected an octal digit", startLine, startCol);
+          }
+          raw = String(parseInt(oct, 8));
+        }
+      }
+      if (raw == "") {
+        while (j < n && is_digit(src[j])) {
+          j = j + 1;
+        }
+        if (j < n && src[j] == ".") {
+          j = j + 1;
+          while (j < n && is_digit(src[j])) {
+            j = j + 1;
+          }
+        }
+        if (j < n && (src[j] == "e" || src[j] == "E")) {
+          let k = j + 1;
+          if (k < n && (src[k] == "+" || src[k] == "-")) {
+            k = k + 1;
+          }
+          if (k < n && is_digit(src[k])) {
+            j = k;
+            while (j < n && is_digit(src[j])) {
+              j = j + 1;
+            }
+          }
+        }
+        raw = src.slice(i, j);
+        if (j < n && (src[j] == "n")) {
+          throw new SyntaxIssue("BigInt literals are not supported", startLine, startCol);
+        }
+      }
+      t.t = "num";
+      t.v = Number(raw);
+      col = col + (j - i);
+      i = j;
+      out.push(t);
+      continue;
+    }
+
+    // Identifiers and keywords.
+    if (is_id_start(ch)) {
+      let j = i;
+      let word = "";
+      while (j < n && is_id_part(src[j])) {
+        word = word + src[j];
+        j = j + 1;
+      }
+      t.t = "ident";
+      t.v = word;
+      col = col + (j - i);
+      i = j;
+      out.push(t);
+      continue;
+    }
+
+    // Template literals are a named boundary, not a silent misparse.
+    if (ch == "`") {
+      throw new SyntaxIssue("Template literals are not supported", startLine, startCol);
+    }
+
+    // Punctuators, longest first.
+    let matched = "";
+    let k = 0;
+    while (k < PUNCT.length) {
+      const p = PUNCT[k];
+      if (p.length > matched.length && i + p.length <= n && src.slice(i, i + p.length) == p) {
+        matched = p;
+      }
+      k = k + 1;
+    }
+    if (matched == "") {
+      throw new SyntaxIssue("Unexpected character '" + ch + "'", startLine, startCol);
+    }
+    t.t = "punct";
+    t.v = matched;
+    i = i + matched.length;
+    col = col + matched.length;
+    out.push(t);
+  }
+
+  const eof = new Tok();
+  eof.t = "eof";
+  eof.line = line;
+  eof.col = col;
+  eof.nl = true;
+  out.push(eof);
+  return out;
+}
+
+class EscResult {
+  s: string = "";
+  next: number = 0;
+  consumed: number = 0;
+}
+
+fn read_escape(src: string, at: number, line: number, col: number): EscResult {
+  const r = new EscResult();
+  if (at >= src.length) {
+    throw new SyntaxIssue("Unterminated escape", line, col);
+  }
+  const c = src[at];
+  if (c == "n") {
+    r.s = "\n";
+    r.next = at + 1;
+    r.consumed = 1;
+    return r;
+  }
+  if (c == "t") {
+    r.s = "\t";
+    r.next = at + 1;
+    r.consumed = 1;
+    return r;
+  }
+  if (c == "r") {
+    r.s = "\r";
+    r.next = at + 1;
+    r.consumed = 1;
+    return r;
+  }
+  if (c == "b") {
+    r.s = "\b";
+    r.next = at + 1;
+    r.consumed = 1;
+    return r;
+  }
+  if (c == "f") {
+    r.s = "\u000c";
+    r.next = at + 1;
+    r.consumed = 1;
+    return r;
+  }
+  if (c == "v") {
+    r.s = "\u000b";
+    r.next = at + 1;
+    r.consumed = 1;
+    return r;
+  }
+  if (c == "0" && (at + 1 >= src.length || !is_digit(src[at + 1]))) {
+    r.s = "\u0000";
+    r.next = at + 1;
+    r.consumed = 1;
+    return r;
+  }
+  if (c == "x") {
+    if (at + 3 > src.length || !is_hex(src[at + 1]) || !is_hex(src[at + 2])) {
+      throw new SyntaxIssue("Invalid hexadecimal escape", line, col);
+    }
+    r.s = String.fromCharCode(parseInt(src.slice(at + 1, at + 3), 16));
+    r.next = at + 3;
+    r.consumed = 3;
+    return r;
+  }
+  if (c == "u") {
+    if (at + 1 < src.length && src[at + 1] == "{") {
+      let j = at + 2;
+      let hex = "";
+      while (j < src.length && src[j] != "}") {
+        hex = hex + src[j];
+        j = j + 1;
+      }
+      if (j >= src.length) {
+        throw new SyntaxIssue("Invalid Unicode escape", line, col);
+      }
+      const cp = parseInt(hex, 16);
+      if (cp != cp || cp < 0 || cp > 0x10ffff) {
+        throw new SyntaxIssue("Invalid Unicode escape", line, col);
+      }
+      r.s = String.fromCodePoint(cp);
+      r.next = j + 1;
+      r.consumed = (j + 1) - at;
+      return r;
+    }
+    if (at + 5 > src.length) {
+      throw new SyntaxIssue("Invalid Unicode escape", line, col);
+    }
+    const hex4 = src.slice(at + 1, at + 5);
+    let ok = true;
+    for (const h of hex4) {
+      if (!is_hex(h)) {
+        ok = false;
+      }
+    }
+    if (!ok) {
+      throw new SyntaxIssue("Invalid Unicode escape", line, col);
+    }
+    r.s = String.fromCharCode(parseInt(hex4, 16));
+    r.next = at + 5;
+    r.consumed = 5;
+    return r;
+  }
+  if (c == "\r") {
+    if (at + 1 < src.length && src[at + 1] == "\n") {
+      r.next = at + 2;
+      r.consumed = 2;
+      return r;
+    }
+    r.next = at + 1;
+    r.consumed = 1;
+    return r;
+  }
+  if (c == "\n") {
+    r.next = at + 1;
+    r.consumed = 1;
+    return r;
+  }
+  r.s = c;
+  r.next = at + 1;
+  r.consumed = 1;
+  return r;
+}

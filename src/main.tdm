@@ -1,0 +1,240 @@
+// hel -- the command line: run a program, suspend it at a host call, resume it in another process.
+
+import {
+  Program, make, host, host_async, fail, execute, resume, state_bytes, source_of, waiting_host,
+  waiting_arguments,
+} from "./index.tdm";
+import { run_directory } from "./test262.tdm";
+import { HObj, is_num, is_str, is_bool } from "./value.tdm";
+
+fn q(x: any): string {
+  if (x === undefined) {
+    return "null";
+  }
+  if (x === null) {
+    return "null";
+  }
+  if (is_num(x)) {
+    const n = x;
+    if (n != n || Math.abs(n) == (1 / 0)) {
+      return "null";
+    }
+    return String(n);
+  }
+  if (is_bool(x)) {
+    if (x === true) {
+      return "true";
+    }
+    return "false";
+  }
+  return JSON.stringify(String(x));
+}
+
+fn raw_json(text: any): string {
+  if (text === undefined || text === null) {
+    return "null";
+  }
+  return String(text);
+}
+
+fn render_logs(xs: any[]): string {
+  let s = "[";
+  let i = 0;
+  while (i < xs.length) {
+    if (i > 0) {
+      s = s + ",";
+    }
+    s = s + q(xs[i]);
+    i = i + 1;
+  }
+  return s + "]";
+}
+
+fn render_error(e: any): string {
+  if (e == null) {
+    return "null";
+  }
+  const loc = e.get("location");
+  let s = "{\"kind\":" + q(e.get("kind"));
+  s = s + ",\"message\":" + q(e.get("message"));
+  if (loc != null) {
+    s = s + ",\"location\":{\"line\":" + String(loc.get("line")) + ",\"column\":" + String(loc.get("column")) + "}";
+  }
+  s = s + ",\"suggestions\":[]}";
+  return s;
+}
+
+fn render_result(r: any): string {
+  const ok = r.get("ok");
+  let s = "{\"ok\":" + q(ok);
+  if (ok == true) {
+    if (r.get("type") != null) {
+      s = s + ",\"type\":" + q(r.get("type"));
+    }
+    s = s + ",\"value\":" + raw_json(r.get("value"));
+  } else {
+    s = s + ",\"error\":" + render_error(r.get("error"));
+  }
+  s = s + ",\"logs\":" + render_logs(r.get("logs"));
+  s = s + "}";
+  return s;
+}
+
+fn demo_hosts(): any {
+  const hosts = new Map();
+  hosts.set("echo", host((args: any[], call: any): any => {
+    if (args.length == 0) {
+      return null;
+    }
+    return args[0];
+  }));
+  hosts.set("double", host((args: any[], call: any): any => {
+    if (args.length == 0) {
+      return 0 / 0;
+    }
+    return Number(args[0]) * 2;
+  }));
+  hosts.set("concat", host((args: any[], call: any): any => {
+    let s = "";
+    let i = 0;
+    while (i < args.length) {
+      s = s + String(args[i]);
+      i = i + 1;
+    }
+    return s;
+  }));
+  hosts.set("boom", host((args: any[], call: any): any => {
+    return fail("TypeError", args.length > 0 ? String(args[0]) : "the host refused");
+  }));
+  // The one that makes a run resumable: it answers from the next process, not this one.
+  hosts.set("ask", host_async((args: any[], call: any): any => {
+    return fail("InternalError", "ask answers in the process that resumes the run");
+  }));
+  return hosts;
+}
+
+fn usage(): void {
+  println("hel -- a confined, resumable JavaScript runtime");
+  println("");
+  println("  hel run <file.js> [--suspend-to <state>]   run a program (hosts: echo, double, concat, boom, ask)");
+  println("  hel eval \"<source>\"                        run one expression");
+  println("  hel resume <state> --answer <json>         resume a suspended run in this process");
+  println("  hel state <state>                          what a saved run is waiting for");
+  println("  hel test262 <dir>                          run a test262 subset, one row per area");
+}
+
+fn read_source(path: string): string {
+  return fs.readFile(path);
+}
+
+fn main(): void {
+  const args = argv;
+  if (args.length == 0) {
+    usage();
+    return;
+  }
+  const command = args[0];
+  let i = 1;
+  let source = "";
+  let statePath = "";
+  let answerText = "null";
+  let answerSet = false;
+  let sourcePath = "";
+  let inline = "";
+  let hasInline = false;
+  while (i < args.length) {
+    const a = args[i];
+    if (a == "--answer") {
+      answerText = args[i + 1];
+      answerSet = true;
+      i = i + 2;
+      continue;
+    }
+    if (a == "--suspend-to") {
+      statePath = args[i + 1];
+      i = i + 2;
+      continue;
+    }
+    if (sourcePath == "" && !hasInline) {
+      if (command == "eval") {
+        inline = a;
+        hasInline = true;
+      } else {
+        sourcePath = a;
+      }
+    }
+    i = i + 1;
+  }
+  if (command == "run" || command == "eval") {
+    if (hasInline) {
+      source = inline;
+    } else if (sourcePath != "") {
+      source = read_source(sourcePath);
+    } else {
+      usage();
+      return;
+    }
+    const prog = make(demo_hosts());
+    const result = execute(prog, source);
+    const ok = result.get("ok");
+    if (ok == "suspended") {
+      const bytes = state_bytes(result);
+      const state = result.get("state");
+      if (statePath != "") {
+        fs.writeFile(statePath, bytes);
+      }
+      let out = "{\"ok\":\"suspended\",\"host\":" + q(state.get("host"));
+      out = out + ",\"args\":" + render_logs(state.get("args"));
+      out = out + ",\"bytes\":" + String(bytes.length);
+      out = out + ",\"state\":" + q(statePath) + "}";
+      println(out);
+      return;
+    }
+    println(render_result(result));
+    return;
+  }
+  if (command == "resume") {
+    if (sourcePath == "") {
+      usage();
+      return;
+    }
+    const bytes = fs.readFileBytes(sourcePath);
+    const state = new Map();
+    state.set("src", source_of(bytes));
+    state.set("host", waiting_host(bytes));
+    state.set("args", waiting_arguments(bytes));
+    state.set("bytes", bytes);
+    let answer: any = null;
+    if (answerSet) {
+      answer = JSON.parse(answerText);
+    }
+    const prog = make(demo_hosts());
+    const result = resume(prog, state, answer);
+    println(render_result(result));
+    return;
+  }
+  if (command == "test262") {
+    if (sourcePath == "") {
+      usage();
+      return;
+    }
+    run_directory(sourcePath);
+    return;
+  }
+  if (command == "state") {
+    if (sourcePath == "") {
+      usage();
+      return;
+    }
+    const bytes = fs.readFileBytes(sourcePath);
+    let out = "{\"host\":" + q(waiting_host(bytes));
+    out = out + ",\"args\":" + render_logs(waiting_arguments(bytes));
+    out = out + ",\"bytes\":" + String(bytes.length);
+    out = out + ",\"source\":" + q(source_of(bytes)) + "}";
+    println(out);
+    return;
+  }
+  usage();
+}
+
+main();

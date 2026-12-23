@@ -1,0 +1,19 @@
+// Arrays and objects, the methods a program reaches for, and JSON across the boundary.
+import { make, execute } from "../src/index.tdm";
+
+const prog = make(new Map());
+const r = execute(prog, "const a = [3, 1, 2]; a.push(4); a.sort(); return [a.join(\"-\"), a.indexOf(2), a.slice(1, 3), a.length];");
+assert(r.get("value") === "[\"1-2-3-4\",1,[2,3],4]", "array methods: " + r.get("value"));
+
+const p2 = make(new Map());
+const r2 = execute(p2, "const o = { a: 1, b: { c: 2 } }; o.d = 3; return [Object.keys(o).join(\",\"), JSON.stringify(o), Object.keys({ x: 1 }).length];");
+assert(r2.get("value") === "[\"a,b,d\",\"{\\\"a\\\":1,\\\"b\\\":{\\\"c\\\":2},\\\"d\\\":3}\",1]", "objects and JSON: " + r2.get("value"));
+
+const p3 = make(new Map());
+const r3 = execute(p3, "const parsed = JSON.parse(\"{\\\"k\\\":[1,2,3]}\"); return parsed.k.length;");
+assert(r3.get("value") === "3", "JSON.parse answers an object with a real array");
+
+const p4 = make(new Map());
+const r4 = execute(p4, "return [1, 2, 3].filter(n => n > 1).reduce((a, b) => a + b, 0);");
+assert(r4.get("value") === "5", "filter and reduce");
+println("arrays and objects ok");

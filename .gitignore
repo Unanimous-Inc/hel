@@ -1,0 +1,5 @@
+/bin/
+/test262/cases/
+*.o
+*.ll
+*.bc

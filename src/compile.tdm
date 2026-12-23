@@ -1,0 +1,1141 @@
+// hel -- the compiler: Node tree to bytecode.
+//
+// Scopes are name-resolved at run time through an env chain, not slots: a frame's bindings are a Map,
+// so a snapshot is a walk over the same structures the interpreter used and there is no second
+// representation to keep in step.
+
+import { Node, parse } from "./parser.tdm";
+import {
+  OP_PUSH, OP_POP, OP_DUP, OP_LOAD, OP_STORE, OP_DECLARE, OP_MAKE_FUNC, OP_GET_PROP, OP_SET_PROP,
+  OP_GET_INDEX, OP_SET_INDEX, OP_NEW_OBJ, OP_NEW_ARR, OP_ARR_PUSH, OP_ARR_SPREAD, OP_OBJ_SET,
+  OP_OBJ_SPREAD, OP_CALL, OP_CALL_METHOD, OP_OPT_CALL, OP_RETURN, OP_JMP, OP_JMP_IF_FALSE,
+  OP_JMP_IF_TRUE_POP, OP_JMP_IF_FALSE_POP, OP_JMP_IF_NOT_NULLISH_POP, OP_ADD, OP_SUB, OP_MUL, OP_DIV,
+  OP_MOD, OP_POW, OP_EQ, OP_NE, OP_SEQ, OP_SNEQ, OP_LT, OP_LE, OP_GT, OP_GE, OP_BAND, OP_BOR,
+  OP_BXOR, OP_SHL, OP_SHR, OP_USHR, OP_NEG, OP_POS, OP_NOT, OP_BITNOT, OP_TYPEOF, OP_VOID,
+  OP_LOAD_THIS, OP_THROW, OP_TRY, OP_POP_HANDLER, OP_SET_COMPLETION, OP_FINALLY_END, OP_ITER,
+  OP_ITER_NEXT, OP_ITER_CLOSE, OP_PUSH_UNDEF, OP_PUSH_NULL, OP_REST, OP_NEW, OP_IN, OP_INSTANCEOF,
+  OP_NOP, OP_JMP_IF_NOT_UNDEFINED, OP_JMP_IF_TRUE, OP_TO_STRING_KEY, OP_TYPEOF_NAME, OP_DELETE,
+} from "./opcodes.tdm";
+import { SyntaxIssue } from "./lexer.tdm";
+
+export class Instr {
+  op: number = 0;
+  a: any = null;
+  b: any = null;
+  c: any = null;
+  line: number = 0;
+}
+
+export class Fn {
+  name: string = "";
+  params: string[] = [];
+  rest: string = "";
+  code: Instr[] = [];
+  isArrow: boolean = false;
+  line: number = 0;
+}
+
+export class Prog {
+  src: string = "";
+  fns: Fn[] = [];
+  strict: boolean = false;
+}
+
+class TryCtx {
+  catchPc: number = -1;
+  finallyPc: number = -1;
+  jumps: number[] = [];
+}
+
+class LoopCtx {
+  label: string = "";
+  isLoop: boolean = true;
+  isIter: boolean = false;
+  breaks: any[] = [];
+  continues: any[] = [];
+  contPc: number = -1;
+  finallyDepth: number = 0;
+}
+
+class Patch {
+  idx: number = 0;
+  kind: string = "";
+}
+
+class Compiler {
+  src: string = "";
+  fns: Fn[] = [];
+  cur: any = null;
+  strict: boolean = false;
+  loops: LoopCtx[] = [];
+  tries: TryCtx[] = [];
+
+  emit(op: number, a: any, b: any, line: number): number {
+    const ins = new Instr();
+    ins.op = op;
+    ins.a = a;
+    ins.b = b;
+    ins.line = line;
+    this.cur.code.push(ins);
+    return this.cur.code.length - 1;
+  }
+
+  here(): number {
+    return this.cur.code.length;
+  }
+
+  patch_jump(idx: number, target: number): void {
+    this.cur.code[idx].a = target;
+  }
+
+  program(node: Node): Prog {
+    const prog = new Prog();
+    prog.src = this.src;
+    this.strict = node.n == 1;
+    prog.strict = this.strict;
+    const main = new Fn();
+    main.name = "<program>";
+    this.fns.push(main);
+    this.cur = main;
+    this.hoist(node.list);
+    this.define_functions(node.list);
+    let i = 0;
+    while (i < node.list.length) {
+      this.statement(node.list[i]);
+      i = i + 1;
+    }
+    this.emit(OP_PUSH_UNDEF, null, null, 0);
+    this.emit(OP_RETURN, null, null, 0);
+    prog.fns = this.fns;
+    return prog;
+  }
+
+  // var and function declarations are hoisted to the top of the function that contains them.
+  hoist(list: any[]): void {
+    let i = 0;
+    while (i < list.length) {
+      this.hoist_node(list[i]);
+      i = i + 1;
+    }
+  }
+
+  hoist_node(n: any): void {
+    if (!(n is Node)) {
+      return;
+    }
+    const node = n as Node;
+    if (node.k == "var") {
+      let i = 0;
+      while (i < node.list.length) {
+        this.emit(OP_DECLARE, node.list[i].s, null, node.line);
+        i = i + 1;
+      }
+      return;
+    }
+    if (node.k == "fndecl") {
+      this.emit(OP_DECLARE, node.s, null, node.line);
+      return;
+    }
+    if (node.k == "block") {
+      this.hoist(node.list);
+      return;
+    }
+    if (node.k == "if") {
+      this.hoist_node(node.b);
+      this.hoist_node(node.c);
+      return;
+    }
+    if (node.k == "while" || node.k == "dowhile" || node.k == "label") {
+      this.hoist_node(node.b);
+      if (node.k == "label") {
+        this.hoist_node(node.a);
+      }
+      return;
+    }
+    if (node.k == "for") {
+      this.hoist_node(node.a);
+      if (node.list.length > 0) {
+        this.hoist_node(node.list[0]);
+      }
+      return;
+    }
+    if (node.k == "forof" || node.k == "forin") {
+      if (node.list.length > 0) {
+        this.hoist_node(node.list[0]);
+      }
+      return;
+    }
+    if (node.k == "try") {
+      this.hoist_node(node.a);
+      this.hoist_node(node.b);
+      this.hoist_node(node.c);
+      return;
+    }
+  }
+
+  // Function declarations are defined at entry, in source order.
+  define_functions(list: any[]): void {
+    let i = 0;
+    while (i < list.length) {
+      const n = list[i];
+      if (n is Node) {
+        const node = n as Node;
+        if (node.k == "fndecl") {
+          const index = this.function_for(node, node.s, false);
+          this.emit(OP_MAKE_FUNC, index, null, node.line);
+          this.emit(OP_STORE, node.s, null, node.line);
+        } else if (node.k == "block") {
+          this.define_functions(node.list);
+        } else if (node.k == "if") {
+          this.define_functions([node.b, node.c]);
+        } else if (node.k == "while" || node.k == "dowhile") {
+          this.define_functions([node.b]);
+        } else if (node.k == "for") {
+          this.define_functions(node.list);
+        } else if (node.k == "forof" || node.k == "forin") {
+          this.define_functions(node.list);
+        } else if (node.k == "try") {
+          this.define_functions([node.a, node.b, node.c]);
+        } else if (node.k == "label") {
+          this.define_functions([node.a]);
+        }
+      }
+      i = i + 1;
+    }
+  }
+
+  function_for(node: Node, name: string, isArrow: boolean): number {
+    const savedCur = this.cur;
+    const savedLoops = this.loops;
+    const savedTries = this.tries;
+    const newfn = new Fn();
+    newfn.name = name;
+    newfn.isArrow = isArrow;
+    newfn.line = node.line;
+    this.fns.push(newfn);
+    const index = this.fns.length - 1;
+    this.cur = newfn;
+    this.loops = [];
+    this.tries = [];
+    // Parameters.
+    let i = 0;
+    let defaults: any[] = [];
+    let seenRest = false;
+    while (i < node.list.length) {
+      const p = node.list[i];
+      if (p.k == "rest") {
+        newfn.rest = p.s;
+        seenRest = true;
+      } else {
+        newfn.params.push(p.s);
+        if (p.a != null) {
+          defaults.push(p);
+        }
+      }
+      i = i + 1;
+    }
+    let j = 0;
+    while (j < newfn.params.length) {
+      this.emit(OP_DECLARE, newfn.params[j], null, node.line);
+      j = j + 1;
+    }
+    if (seenRest) {
+      this.emit(OP_DECLARE, newfn.rest, null, node.line);
+      this.emit(OP_REST, newfn.params.length, null, node.line);
+      this.emit(OP_STORE, newfn.rest, null, node.line);
+      this.emit(OP_POP, null, null, node.line);
+    }
+    // A default is evaluated when the binding is still undefined.
+    j = 0;
+    while (j < defaults.length) {
+      const p = defaults[j];
+      const skip = this.emit(OP_JMP_IF_NOT_UNDEFINED, -1, null, node.line);
+      this.expression(p.a);
+      this.emit(OP_STORE, p.s, null, node.line);
+      this.emit(OP_POP, null, null, node.line);
+      this.patch_jump(skip, this.here());
+      j = j + 1;
+    }
+    // Function declarations in the body are defined before it runs; `var`s are already declared.
+    if (isArrow && !(node.a is Node && (node.a as Node).k == "block")) {
+      this.expression(node.a);
+      this.emit(OP_RETURN, null, null, node.line);
+    } else {
+      const body = node.a as Node;
+      if (body is Node && body.k == "block") {
+        this.define_functions(body.list);
+        let k = 0;
+        while (k < body.list.length) {
+          this.statement(body.list[k]);
+          k = k + 1;
+        }
+      }
+      this.emit(OP_PUSH_UNDEF, null, null, node.line);
+      this.emit(OP_RETURN, null, null, node.line);
+    }
+    this.cur = savedCur;
+    this.loops = savedLoops;
+    this.tries = savedTries;
+    return index;
+  }
+
+  statement(n: any): void {
+    if (!(n is Node)) {
+      return;
+    }
+    const node = n as Node;
+    const k = node.k;
+    if (k == "empty") {
+      return;
+    }
+    if (k == "block") {
+      let i = 0;
+      while (i < node.list.length) {
+        this.statement(node.list[i]);
+        i = i + 1;
+      }
+      return;
+    }
+    if (k == "var") {
+      const declKind = node.s;
+      let i = 0;
+      while (i < node.list.length) {
+        const d = node.list[i];
+        // A var binding is already declared by the hoist pass; let/const are declared here.
+        if (declKind != "var") {
+          this.emit(OP_DECLARE, d.s, null, node.line);
+        }
+        if (d.a != null) {
+          this.expression(d.a);
+          this.emit(OP_STORE, d.s, null, node.line);
+          this.emit(OP_POP, null, null, node.line);
+        }
+        i = i + 1;
+      }
+      return;
+    }
+    if (k == "fndecl") {
+      return;
+    }
+    if (k == "exprstmt") {
+      this.expression(node.a);
+      this.emit(OP_POP, null, null, node.line);
+      return;
+    }
+    if (k == "if") {
+      this.expression(node.a);
+      const elseJump = this.emit(OP_JMP_IF_FALSE, -1, null, node.line);
+      this.statement(node.b);
+      if (node.c != null) {
+        const endJump = this.emit(OP_JMP, -1, null, node.line);
+        this.patch_jump(elseJump, this.here());
+        this.statement(node.c);
+        this.patch_jump(endJump, this.here());
+      } else {
+        this.patch_jump(elseJump, this.here());
+      }
+      return;
+    }
+    if (k == "while") {
+      const start = this.here();
+      this.expression(node.a);
+      const exit = this.emit(OP_JMP_IF_FALSE, -1, null, node.line);
+      const ctx = this.push_loop("", false);
+      this.statement(node.b);
+      this.emit(OP_JMP, start, null, node.line);
+      const after = this.here();
+      this.pop_loop(ctx, after, start, after);
+      this.patch_jump(exit, after);
+      return;
+    }
+    if (k == "dowhile") {
+      const start = this.here();
+      const ctx = this.push_loop("", false);
+      this.statement(node.b);
+      const contPc = this.here();
+      this.expression(node.a);
+      const back = this.emit(OP_JMP_IF_TRUE, -1, null, node.line);
+      this.patch_jump(back, start);
+      const after = this.here();
+      this.pop_loop(ctx, after, contPc, after);
+      return;
+    }
+    if (k == "for") {
+      if (node.a != null) {
+        this.statement_like(node.a);
+      }
+      const start = this.here();
+      let exit = -1;
+      if (node.b != null) {
+        this.expression(node.b);
+        exit = this.emit(OP_JMP_IF_FALSE, -1, null, node.line);
+      }
+      const ctx = this.push_loop("", false);
+      this.statement(node.list[0]);
+      const contPc = this.here();
+      if (node.c != null) {
+        this.expression(node.c);
+        this.emit(OP_POP, null, null, node.line);
+      }
+      this.emit(OP_JMP, start, null, node.line);
+      const after = this.here();
+      this.pop_loop(ctx, after, contPc, after);
+      if (exit >= 0) {
+        this.patch_jump(exit, after);
+      }
+      return;
+    }
+    if (k == "forof" || k == "forin") {
+      this.expression(node.b);
+      this.emit(OP_ITER, k == "forin" ? "keys" : "values", null, node.line);
+      const start = this.here();
+      const exit = this.emit(OP_ITER_NEXT, -1, null, node.line);
+      this.bind_loop_name(node.a);
+      const ctx = this.push_loop("", true);
+      this.statement(node.list[0]);
+      const contPc = this.here();
+      this.emit(OP_JMP, start, null, node.line);
+      const after = this.here();
+      this.pop_loop(ctx, after, contPc, after);
+      this.patch_jump(exit, after);
+      return;
+    }
+    if (k == "return") {
+      if (node.a == null) {
+        this.emit(OP_PUSH_UNDEF, null, null, node.line);
+      } else {
+        this.expression(node.a);
+      }
+      this.do_return(node.line);
+      return;
+    }
+    if (k == "throw") {
+      this.expression(node.a);
+      this.emit(OP_THROW, null, null, node.line);
+      return;
+    }
+    if (k == "break") {
+      this.do_break(node.s, true, node.line);
+      return;
+    }
+    if (k == "continue") {
+      this.do_break(node.s, false, node.line);
+      return;
+    }
+    if (k == "try") {
+      this.compile_try(node);
+      return;
+    }
+    if (k == "label") {
+      const ctx = this.push_loop(node.s, false);
+      this.statement(node.a);
+      this.pop_loop(ctx, this.here(), this.here(), this.here());
+      return;
+    }
+    if (k == "seq") {
+      this.expression(node);
+      this.emit(OP_POP, null, null, node.line);
+      return;
+    }
+    if (k == "num" || k == "ident" || k == "call" || k == "assign") {
+      this.expression(node);
+      return;
+    }
+    throw new SyntaxIssue("Unsupported statement '" + k + "'", node.line, node.col);
+  }
+
+  // A `for` initialiser may be a var declaration or an expression.
+  statement_like(n: any): void {
+    if (n is Node) {
+      const node = n as Node;
+      if (node.k == "var") {
+        this.statement(node);
+        return;
+      }
+    }
+    this.expression(n);
+    this.emit(OP_POP, null, null, 0);
+  }
+
+  bind_loop_name(target: any): void {
+    if (target.k == "decl") {
+      this.emit(OP_DECLARE, target.s, null, target.line);
+      this.emit(OP_STORE, target.s, null, target.line);
+      this.emit(OP_POP, null, null, target.line);
+      return;
+    }
+    // An existing binding: `for (x of xs)`.
+    const a = target as Node;
+    if (a.k == "ident") {
+      this.emit(OP_STORE, a.s, null, a.line);
+      this.emit(OP_POP, null, null, a.line);
+      return;
+    }
+    // A member target: `for (o.x of xs)`.
+    this.store_member(a, a.line);
+  }
+
+  // The value is on the stack; this assigns it to a member target and leaves nothing.
+  store_member(target: Node, line: number): void {
+    const valTmp = "$sv" + String(this.here());
+    this.emit(OP_DECLARE, valTmp, null, line);
+    this.emit(OP_STORE, valTmp, null, line);
+    this.emit(OP_POP, null, null, line);
+    this.expression(target.a);
+    const objTmp = "$so" + String(this.here());
+    this.emit(OP_DECLARE, objTmp, null, line);
+    this.emit(OP_STORE, objTmp, null, line);
+    this.emit(OP_POP, null, null, line);
+    if (target.n == 1) {
+      this.expression(target.b);
+      const keyTmp = "$sk" + String(this.here());
+      this.emit(OP_DECLARE, keyTmp, null, line);
+      this.emit(OP_STORE, keyTmp, null, line);
+      this.emit(OP_POP, null, null, line);
+      this.emit(OP_LOAD, objTmp, null, line);
+      this.emit(OP_LOAD, keyTmp, null, line);
+      this.emit(OP_LOAD, valTmp, null, line);
+      this.emit(OP_SET_INDEX, null, null, line);
+      this.emit(OP_POP, null, null, line);
+      return;
+    }
+    this.emit(OP_LOAD, objTmp, null, line);
+    this.emit(OP_LOAD, valTmp, null, line);
+    this.emit(OP_SET_PROP, target.s, null, line);
+    this.emit(OP_POP, null, null, line);
+  }
+
+  push_loop(label: string, isIter: boolean): LoopCtx {
+    const ctx = new LoopCtx();
+    ctx.label = label;
+    ctx.isIter = isIter;
+    ctx.finallyDepth = this.tries.length;
+    this.loops.push(ctx);
+    return ctx;
+  }
+
+  pop_loop(ctx: LoopCtx, breakTarget: number, contTarget: number, endTarget: number): void {
+    let i = 0;
+    while (i < ctx.breaks.length) {
+      const p = ctx.breaks[i] as Patch;
+      if (p.kind == "jmp") {
+        this.patch_jump(p.idx, endTarget);
+      } else {
+        this.cur.code[p.idx].b = endTarget;
+      }
+      i = i + 1;
+    }
+    i = 0;
+    while (i < ctx.continues.length) {
+      const p = ctx.continues[i] as Patch;
+      if (p.kind == "jmp") {
+        this.patch_jump(p.idx, contTarget);
+      } else {
+        this.cur.code[p.idx].b = contTarget;
+      }
+      i = i + 1;
+    }
+    this.loops.pop();
+  }
+
+  do_return(line: number): void {
+    // A return inside a try that has a finally runs the finally first.
+    let i = this.tries.length - 1;
+    while (i >= 0) {
+      if (this.tries[i].finallyPc == -1) {
+        i = i - 1;
+        continue;
+      }
+      const ctx = this.tries[i];
+      this.emit(OP_SET_COMPLETION, "return", null, line);
+      const j = this.emit(OP_JMP, -1, null, line);
+      ctx.jumps.push(j);
+      return;
+    }
+    this.emit(OP_RETURN, null, null, line);
+  }
+
+  do_break(label: string, isBreak: boolean, line: number): void {
+    let j = this.loops.length - 1;
+    while (j >= 0) {
+      const ctx = this.loops[j];
+      if (label == "" && !ctx.isLoop) {
+        j = j - 1;
+        continue;
+      }
+      if (label != "" && ctx.label != label) {
+        j = j - 1;
+        continue;
+      }
+      break;
+    }
+    if (j < 0) {
+      throw new SyntaxIssue(isBreak ? "break outside a loop" : "continue outside a loop", line, 1);
+    }
+    const ctx = this.loops[j];
+    if (!isBreak && ctx.isIter) {
+      // A continue inside a for-of keeps the cursor: nothing to close.
+    }
+    const patch = new Patch();
+    // Leaving through the end of any enclosing for-of closes its cursor.
+    if (isBreak) {
+      let m = this.loops.length - 1;
+      while (m >= j) {
+        if (this.loops[m].isIter) {
+          this.emit(OP_ITER_CLOSE, null, null, line);
+        }
+        m = m - 1;
+      }
+    }
+    let t = this.tries.length - 1;
+    while (t >= 0) {
+      if (this.tries[t].finallyPc == -1) {
+        t = t - 1;
+        continue;
+      }
+      const cctx = this.tries[t];
+      this.emit(OP_SET_COMPLETION, "jump", -1, line);
+      const setIdx = this.cur.code.length - 1;
+      const jmpIdx = this.emit(OP_JMP, -1, null, line);
+      cctx.jumps.push(jmpIdx);
+      patch.idx = setIdx;
+      patch.kind = "completion";
+      if (isBreak) {
+        ctx.breaks.push(patch);
+      } else {
+        ctx.continues.push(patch);
+      }
+      return;
+    }
+    patch.idx = this.emit(OP_JMP, -1, null, line);
+    patch.kind = "jmp";
+    if (isBreak) {
+      ctx.breaks.push(patch);
+    } else {
+      ctx.continues.push(patch);
+    }
+  }
+
+  compile_try(node: Node): void {
+    const ctx = new TryCtx();
+    this.tries.push(ctx);
+    const tryIdx = this.emit(OP_TRY, -1, -1, node.line);
+    this.statement(node.a);
+    this.emit(OP_POP_HANDLER, null, null, node.line);
+    let normalJump = -1;
+    if (node.c != null) {
+      this.emit(OP_SET_COMPLETION, "normal", null, node.line);
+      normalJump = this.emit(OP_JMP, -1, null, node.line);
+    } else {
+      normalJump = this.emit(OP_JMP, -1, null, node.line);
+    }
+    let catchPc = -1;
+    if (node.b != null) {
+      catchPc = this.here();
+      this.emit(OP_DECLARE, node.s == "" ? "$e" + String(catchPc) : node.s, null, node.line);
+      if (node.s != "") {
+        this.emit(OP_STORE, node.s, null, node.line);
+        this.emit(OP_POP, null, null, node.line);
+      } else {
+        this.emit(OP_POP, null, null, node.line);
+      }
+      this.statement(node.b);
+      if (node.c != null) {
+        this.emit(OP_SET_COMPLETION, "normal", null, node.line);
+        const cj = this.emit(OP_JMP, -1, null, node.line);
+        this.cur.code[normalJump].a = cj + 1;
+        normalJump = cj;
+      } else {
+        const after = this.here();
+        this.cur.code[normalJump].a = after;
+        normalJump = -1;
+      }
+    }
+    let finallyPc = -1;
+    if (node.c != null) {
+      finallyPc = this.here();
+      this.cur.code[normalJump].a = finallyPc;
+      this.statement(node.c);
+      this.emit(OP_FINALLY_END, null, null, node.line);
+    }
+    const afterAll = this.here();
+    this.cur.code[tryIdx].a = catchPc;
+    this.cur.code[tryIdx].b = finallyPc;
+    let i = 0;
+    while (i < ctx.jumps.length) {
+      if (finallyPc >= 0) {
+        this.patch_jump(ctx.jumps[i], finallyPc);
+      } else {
+        this.patch_jump(ctx.jumps[i], afterAll);
+      }
+      i = i + 1;
+    }
+    this.tries.pop();
+  }
+
+  expression(n: any): void {
+    const node = n as Node;
+    const k = node.k;
+    if (k == "num") {
+      this.emit(OP_PUSH, node.n, null, node.line);
+      return;
+    }
+    if (k == "str") {
+      this.emit(OP_PUSH, node.s, null, node.line);
+      return;
+    }
+    if (k == "bool") {
+      this.emit(OP_PUSH, node.n == 1, null, node.line);
+      return;
+    }
+    if (k == "null") {
+      this.emit(OP_PUSH_NULL, null, null, node.line);
+      return;
+    }
+    if (k == "ident") {
+      this.emit(OP_LOAD, node.s, null, node.line);
+      return;
+    }
+    if (k == "this") {
+      this.emit(OP_LOAD_THIS, null, null, node.line);
+      return;
+    }
+    if (k == "array") {
+      this.emit(OP_NEW_ARR, 0, null, node.line);
+      let i = 0;
+      while (i < node.list.length) {
+        const el = node.list[i];
+        if (el.k == "spread") {
+          this.expression(el.a);
+          this.emit(OP_ARR_SPREAD, null, null, node.line);
+        } else {
+          this.expression(el);
+          this.emit(OP_ARR_PUSH, null, null, node.line);
+        }
+        i = i + 1;
+      }
+      return;
+    }
+    if (k == "object") {
+      this.emit(OP_NEW_OBJ, 0, null, node.line);
+      let i = 0;
+      while (i < node.list.length) {
+        const prop = node.list[i];
+        if (prop.n == 3) {
+          this.expression(prop.a);
+          this.emit(OP_OBJ_SPREAD, null, null, node.line);
+        } else {
+          this.emit(OP_DUP, null, null, node.line);
+          if (prop.n == 4) {
+            this.expression(prop.b);
+            this.emit(OP_TO_STRING_KEY, null, null, node.line);
+          } else {
+            this.emit(OP_PUSH, prop.s, null, node.line);
+          }
+          this.expression(prop.a);
+          this.emit(OP_OBJ_SET, null, null, node.line);
+        }
+        i = i + 1;
+      }
+      return;
+    }
+    if (k == "func") {
+      const index = this.function_for(node, node.s, false);
+      this.emit(OP_MAKE_FUNC, index, null, node.line);
+      return;
+    }
+    if (k == "arrow") {
+      const index = this.function_for(node, "<arrow>", true);
+      this.emit(OP_MAKE_FUNC, index, 1, node.line);
+      return;
+    }
+    if (k == "member") {
+      this.expression(node.a);
+      if (node.n == 1) {
+        this.expression(node.b);
+        this.emit(OP_GET_INDEX, null, null, node.line);
+      } else {
+        this.emit(OP_GET_PROP, node.s, null, node.line);
+      }
+      return;
+    }
+    if (k == "optcall") {
+      this.expression(node.a);
+      const argc = this.compile_args(node.list);
+      this.emit(OP_OPT_CALL, "", argc, node.line);
+      return;
+    }
+    if (k == "call") {
+      const callee = node.a as Node;
+      if (callee.k == "member") {
+        this.expression(callee.a);
+        if (callee.n == 1) {
+          this.expression(callee.b);
+          const argc = this.compile_args(node.list);
+          this.emit(OP_CALL_METHOD, "", argc, node.line);
+        } else {
+          const argc = this.compile_args(node.list);
+          this.emit(OP_CALL_METHOD, callee.s, argc, node.line);
+        }
+        return;
+      }
+      this.expression(callee);
+      const argc = this.compile_args(node.list);
+      this.emit(OP_CALL, argc, null, node.line);
+      return;
+    }
+    if (k == "new") {
+      this.expression(node.a);
+      const argc = this.compile_args(node.list);
+      this.emit(OP_NEW, argc, null, node.line);
+      return;
+    }
+    if (k == "unary") {
+      const op = node.s;
+      if (op == "typeof") {
+        if (node.a.k == "ident") {
+          this.emit(OP_TYPEOF_NAME, node.a.s, null, node.line);
+          return;
+        }
+        this.expression(node.a);
+        this.emit(OP_TYPEOF, null, null, node.line);
+        return;
+      }
+      if (op == "delete") {
+        this.expression(node.a);
+        this.emit(OP_DELETE, null, null, node.line);
+        return;
+      }
+      this.expression(node.a);
+      if (op == "!") {
+        this.emit(OP_NOT, null, null, node.line);
+        return;
+      }
+      if (op == "~") {
+        this.emit(OP_BITNOT, null, null, node.line);
+        return;
+      }
+      if (op == "-") {
+        this.emit(OP_NEG, null, null, node.line);
+        return;
+      }
+      if (op == "+") {
+        this.emit(OP_POS, null, null, node.line);
+        return;
+      }
+      if (op == "void") {
+        this.emit(OP_VOID, null, null, node.line);
+        return;
+      }
+      throw new SyntaxIssue("Unsupported unary '" + op + "'", node.line, node.col);
+    }
+    if (k == "update") {
+      this.compile_update(node);
+      return;
+    }
+    if (k == "binary") {
+      const op = node.s;
+      if (op == "instanceof") {
+        this.expression(node.a);
+        this.expression(node.b);
+        this.emit(OP_INSTANCEOF, null, null, node.line);
+        return;
+      }
+      if (op == "in") {
+        this.expression(node.a);
+        this.expression(node.b);
+        this.emit(OP_IN, null, null, node.line);
+        return;
+      }
+      this.expression(node.a);
+      this.expression(node.b);
+      const code = binary_opcode(op);
+      if (code == 0) {
+        throw new SyntaxIssue("Unsupported operator '" + op + "'", node.line, node.col);
+      }
+      this.emit(code, null, null, node.line);
+      return;
+    }
+    if (k == "logical") {
+      this.expression(node.a);
+      this.emit(OP_DUP, null, null, node.line);
+      let jump = 0;
+      if (node.s == "&&") {
+        jump = this.emit(OP_JMP_IF_FALSE_POP, -1, null, node.line);
+      } else if (node.s == "||") {
+        jump = this.emit(OP_JMP_IF_TRUE_POP, -1, null, node.line);
+      } else {
+        jump = this.emit(OP_JMP_IF_NOT_NULLISH_POP, -1, null, node.line);
+      }
+      this.emit(OP_POP, null, null, node.line);
+      this.expression(node.b);
+      this.patch_jump(jump, this.here());
+      return;
+    }
+    if (k == "cond") {
+      this.expression(node.a);
+      const elseJump = this.emit(OP_JMP_IF_FALSE, -1, null, node.line);
+      this.expression(node.b);
+      const endJump = this.emit(OP_JMP, -1, null, node.line);
+      this.patch_jump(elseJump, this.here());
+      this.expression(node.c);
+      this.patch_jump(endJump, this.here());
+      return;
+    }
+    if (k == "seq") {
+      let i = 0;
+      while (i < node.list.length) {
+        this.expression(node.list[i]);
+        if (i + 1 < node.list.length) {
+          this.emit(OP_POP, null, null, node.line);
+        }
+        i = i + 1;
+      }
+      return;
+    }
+    if (k == "assign") {
+      this.compile_assign(node);
+      return;
+    }
+    if (k == "spread") {
+      this.expression(node.a);
+      return;
+    }
+    throw new SyntaxIssue("Unsupported expression '" + k + "'", node.line, node.col);
+  }
+
+  // `++` and `--`: the prefix form answers the new value, the postfix the old one.
+  compile_update(node: Node): void {
+    const target = node.a as Node;
+    const delta = node.s == "++" ? 1 : -1;
+    const prefix = node.n == 1;
+    if (target.k == "ident") {
+      this.emit(OP_LOAD, target.s, null, node.line);
+      if (!prefix) {
+        this.emit(OP_DUP, null, null, node.line);
+      }
+      this.emit(OP_PUSH, delta, null, node.line);
+      this.emit(OP_ADD, null, null, node.line);
+      this.emit(OP_STORE, target.s, null, node.line);
+      if (!prefix) {
+        this.emit(OP_POP, null, null, node.line);
+      }
+      return;
+    }
+    if (target.k != "member") {
+      throw new SyntaxIssue("Invalid increment target", node.line, node.col);
+    }
+    this.expression(target.a);
+    const objTmp = "$uo" + String(this.here());
+    this.emit(OP_DECLARE, objTmp, null, node.line);
+    this.emit(OP_STORE, objTmp, null, node.line);
+    this.emit(OP_POP, null, null, node.line);
+    let keyTmp = "";
+    if (target.n == 1) {
+      this.expression(target.b);
+      keyTmp = "$uk" + String(this.here());
+      this.emit(OP_DECLARE, keyTmp, null, node.line);
+      this.emit(OP_STORE, keyTmp, null, node.line);
+      this.emit(OP_POP, null, null, node.line);
+    }
+    const oldTmp = "$uu" + String(this.here());
+    this.emit(OP_LOAD, objTmp, null, node.line);
+    if (keyTmp != "") {
+      this.emit(OP_LOAD, keyTmp, null, node.line);
+      this.emit(OP_GET_INDEX, null, null, node.line);
+    } else {
+      this.emit(OP_GET_PROP, target.s, null, node.line);
+    }
+    this.emit(OP_DECLARE, oldTmp, null, node.line);
+    this.emit(OP_STORE, oldTmp, null, node.line);
+    this.emit(OP_POP, null, null, node.line);
+    this.emit(OP_LOAD, objTmp, null, node.line);
+    if (keyTmp != "") {
+      this.emit(OP_LOAD, keyTmp, null, node.line);
+    }
+    this.emit(OP_LOAD, oldTmp, null, node.line);
+    this.emit(OP_PUSH, delta, null, node.line);
+    this.emit(OP_ADD, null, null, node.line);
+    if (keyTmp != "") {
+      this.emit(OP_SET_INDEX, null, null, node.line);
+    } else {
+      this.emit(OP_SET_PROP, target.s, null, node.line);
+    }
+    this.emit(OP_POP, null, null, node.line);
+    if (prefix) {
+      this.emit(OP_LOAD, objTmp, null, node.line);
+      if (keyTmp != "") {
+        this.emit(OP_LOAD, keyTmp, null, node.line);
+        this.emit(OP_GET_INDEX, null, null, node.line);
+      } else {
+        this.emit(OP_GET_PROP, target.s, null, node.line);
+      }
+    } else {
+      this.emit(OP_LOAD, oldTmp, null, node.line);
+    }
+  }
+
+  compile_args(list: any[]): number {
+    let i = 0;
+    let count = 0;
+    let hasSpread = false;
+    while (i < list.length) {
+      if (list[i].k == "spread") {
+        hasSpread = true;
+      }
+      i = i + 1;
+    }
+    if (!hasSpread) {
+      i = 0;
+      while (i < list.length) {
+        this.expression(list[i]);
+        count = count + 1;
+        i = i + 1;
+      }
+      return count;
+    }
+    // A spread call builds one array of arguments the callee receives as its list.
+    this.emit(OP_NEW_ARR, 0, null, list[0].line);
+    i = 0;
+    while (i < list.length) {
+      if (list[i].k == "spread") {
+        this.expression(list[i].a);
+        this.emit(OP_ARR_SPREAD, null, null, list[i].line);
+      } else {
+        this.expression(list[i]);
+        this.emit(OP_ARR_PUSH, null, null, list[i].line);
+      }
+      i = i + 1;
+    }
+    return -1;
+  }
+
+  compile_assign(node: Node): void {
+    const op = node.s;
+    const target = node.a as Node;
+    if (target.k == "ident") {
+      if (op == "=") {
+        this.expression(node.b);
+        this.emit(OP_STORE, target.s, null, node.line);
+        return;
+      }
+      const logical = op == "&&=" || op == "||=" || op == "??=";
+      if (logical) {
+        this.emit(OP_LOAD, target.s, null, node.line);
+        const skip = this.emit(op == "&&=" ? OP_JMP_IF_FALSE_POP : (op == "||=" ? OP_JMP_IF_TRUE_POP : OP_JMP_IF_NOT_NULLISH_POP), -1, null, node.line);
+        this.emit(OP_POP, null, null, node.line);
+        this.expression(node.b);
+        this.emit(OP_STORE, target.s, null, node.line);
+        this.emit(OP_POP, null, null, node.line);
+        this.emit(OP_LOAD, target.s, null, node.line);
+        this.patch_jump(skip, this.here());
+        return;
+      }
+      this.emit(OP_LOAD, target.s, null, node.line);
+      this.expression(node.b);
+      this.emit(binary_opcode(op.slice(0, op.length - 1)), null, null, node.line);
+      this.emit(OP_STORE, target.s, null, node.line);
+      return;
+    }
+    // A member target: evaluate the object and key once.
+    this.expression(target.a);
+    const objTmp = "$o" + String(this.here());
+    this.emit(OP_DECLARE, objTmp, null, node.line);
+    this.emit(OP_STORE, objTmp, null, node.line);
+    this.emit(OP_POP, null, null, node.line);
+    let keyTmp = "";
+    if (target.n == 1) {
+      this.expression(target.b);
+      keyTmp = "$k" + String(this.here());
+      this.emit(OP_DECLARE, keyTmp, null, node.line);
+      this.emit(OP_STORE, keyTmp, null, node.line);
+      this.emit(OP_POP, null, null, node.line);
+    }
+    if (op == "=") {
+      this.emit(OP_LOAD, objTmp, null, node.line);
+      if (keyTmp != "") {
+        this.emit(OP_LOAD, keyTmp, null, node.line);
+      }
+      this.expression(node.b);
+      if (keyTmp != "") {
+        this.emit(OP_SET_INDEX, null, null, node.line);
+      } else {
+        this.emit(OP_SET_PROP, target.s, null, node.line);
+      }
+      return;
+    }
+    const logical = op == "&&=" || op == "||=" || op == "??=";
+    // Read the current value.
+    this.emit(OP_LOAD, objTmp, null, node.line);
+    if (keyTmp != "") {
+      this.emit(OP_LOAD, keyTmp, null, node.line);
+      this.emit(OP_GET_INDEX, null, null, node.line);
+    } else {
+      this.emit(OP_GET_PROP, target.s, null, node.line);
+    }
+    if (logical) {
+      this.emit(OP_DUP, null, null, node.line);
+      const skip = this.emit(op == "&&=" ? OP_JMP_IF_FALSE_POP : (op == "||=" ? OP_JMP_IF_TRUE_POP : OP_JMP_IF_NOT_NULLISH_POP), -1, null, node.line);
+      this.emit(OP_POP, null, null, node.line);
+      this.emit(OP_LOAD, objTmp, null, node.line);
+      if (keyTmp != "") {
+        this.emit(OP_LOAD, keyTmp, null, node.line);
+      }
+      this.expression(node.b);
+      if (keyTmp != "") {
+        this.emit(OP_SET_INDEX, null, null, node.line);
+      } else {
+        this.emit(OP_SET_PROP, target.s, null, node.line);
+      }
+      this.patch_jump(skip, this.here());
+      return;
+    }
+    this.expression(node.b);
+    this.emit(binary_opcode(op.slice(0, op.length - 1)), null, null, node.line);
+    const valTmp = "$v" + String(this.here());
+    this.emit(OP_DECLARE, valTmp, null, node.line);
+    this.emit(OP_STORE, valTmp, null, node.line);
+    this.emit(OP_POP, null, null, node.line);
+    this.emit(OP_LOAD, objTmp, null, node.line);
+    if (keyTmp != "") {
+      this.emit(OP_LOAD, keyTmp, null, node.line);
+    }
+    this.emit(OP_LOAD, valTmp, null, node.line);
+    if (keyTmp != "") {
+      this.emit(OP_SET_INDEX, null, null, node.line);
+    } else {
+      this.emit(OP_SET_PROP, target.s, null, node.line);
+    }
+  }
+}
+
+fn binary_opcode(op: string): number {
+  if (op == "+") { return OP_ADD; }
+  if (op == "-") { return OP_SUB; }
+  if (op == "*") { return OP_MUL; }
+  if (op == "/") { return OP_DIV; }
+  if (op == "%") { return OP_MOD; }
+  if (op == "**") { return OP_POW; }
+  if (op == "==") { return OP_EQ; }
+  if (op == "!=") { return OP_NE; }
+  if (op == "===") { return OP_SEQ; }
+  if (op == "!==") { return OP_SNEQ; }
+  if (op == "<") { return OP_LT; }
+  if (op == "<=") { return OP_LE; }
+  if (op == ">") { return OP_GT; }
+  if (op == ">=") { return OP_GE; }
+  if (op == "&") { return OP_BAND; }
+  if (op == "|") { return OP_BOR; }
+  if (op == "^") { return OP_BXOR; }
+  if (op == "<<") { return OP_SHL; }
+  if (op == ">>") { return OP_SHR; }
+  if (op == ">>>") { return OP_USHR; }
+  return 0;
+}
+
+export fn compile(src: string): Prog {
+  const c = new Compiler();
+  c.src = src;
+  const tree = parse(src);
+  return c.program(tree);
+}

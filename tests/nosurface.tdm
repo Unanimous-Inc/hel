@@ -1,0 +1,12 @@
+// The runtime has no door the language does not have: a program cannot reach the embedder's heap.
+import { make, execute } from "../src/index.tdm";
+
+const prog = make(new Map());
+const r = execute(prog, "return [typeof Object, typeof Function, typeof Reflect, typeof Proxy, typeof require];");
+assert(r.get("value") === "[\"function\",\"undefined\",\"undefined\",\"undefined\",\"undefined\"]",
+  "the globals are the subset's own: " + r.get("value"));
+
+const p2 = make(new Map());
+const r2 = execute(p2, "return [1, 2, 3].constructor;");
+assert(r2.get("value") === "null", "no constructor escapes as a function");
+println("noseurface ok");

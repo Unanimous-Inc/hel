@@ -1,0 +1,276 @@
+// hel -- a suspended run as bytes, and bytes as a run again.
+//
+// The format is JSON over arrays only: JSON.stringify in Tandem does not serialise a Map, and the
+// surfaces a snapshot must survive are undefined, NaN, -0 and object identity, none of which JSON
+// has on its own, so every value carries a tag. The source travels inside the snapshot: a resume
+// recompiles it and therefore finds the same function table the frames index.
+
+import { HObj, Heap, JsThrow, new_object } from "./value.tdm";
+import { Rt, Frame, Completion } from "./vm.tdm";
+
+fn enc(v: any): any[] {
+  if (v === undefined) {
+    return ["u"];
+  }
+  if (v === null) {
+    return ["z"];
+  }
+  if (kind v == "number") {
+    return ["n", String(v)];
+  }
+  if (kind v == "string") {
+    return ["s", v];
+  }
+  if (kind v == "boolean") {
+    if (v === true) {
+      return ["b", 1];
+    }
+    return ["b", 0];
+  }
+  const o = v as HObj;
+  return ["o", o.id];
+}
+
+fn dec(heap: Heap, e: any[]): any {
+  const tag = e[0];
+  if (tag == "u") {
+    return undefined;
+  }
+  if (tag == "z") {
+    return null;
+  }
+  if (tag == "n") {
+    return Number(e[1]);
+  }
+  if (tag == "s") {
+    return e[1];
+  }
+  if (tag == "b") {
+    return e[1] == 1;
+  }
+  return heap.at(Number(e[1]));
+}
+
+fn enc_list(vs: any[]): any[] {
+  const out: any[] = [];
+  let i = 0;
+  while (i < vs.length) {
+    out.push(enc(vs[i]));
+    i = i + 1;
+  }
+  return out;
+}
+
+fn dec_list(heap: Heap, vs: any[]): any[] {
+  const out: any[] = [];
+  let i = 0;
+  while (i < vs.length) {
+    out.push(dec(heap, vs[i]));
+    i = i + 1;
+  }
+  return out;
+}
+
+export fn snapshot_text(rt: Rt): string {
+  const root: any[] = [];
+  root.push(1);
+  root.push(rt.prog.src);
+  root.push(rt.prog.strict ? 1 : 0);
+  root.push(rt.logs);
+  const pending = rt.pending;
+  if (pending == null) {
+    root.push(null);
+  } else {
+    const p: any[] = [pending.get("name"), pending.get("args"), pending.get("frame")];
+    root.push(p);
+  }
+  const cells: any[] = [];
+  let i = 0;
+  while (i < rt.heap.cells.length) {
+    const o = rt.heap.cells[i] as HObj;
+    const props: any[] = [];
+    for (const k of o.props.keys()) {
+      props.push([k, enc(o.props.get(k))]);
+    }
+    cells.push([
+      o.id, o.brand, props, enc_list(o.items), enc(o.proto), o.fn, enc(o.env), o.name, o.hkind,
+      o.idx, o.capThis ? 1 : 0, enc(o.capturedThis), o.ekind, o.emsg,
+    ]);
+    i = i + 1;
+  }
+  root.push(cells);
+  root.push(rt.heap.next);
+  const frames: any[] = [];
+  i = 0;
+  while (i < rt.frames.length) {
+    const f = rt.frames[i];
+    const handlers: any[] = [];
+    let j = 0;
+    while (j < f.handlers.length) {
+      const h = f.handlers[j];
+      handlers.push([h.get("catch"), h.get("finally"), h.get("depth")]);
+      j = j + 1;
+    }
+    let comp: any = null;
+    if (f.completion != null) {
+      const c = f.completion as Completion;
+      comp = [c.type, enc(c.value), c.target];
+    }
+    frames.push([
+      f.fn, f.pc, enc_list(f.stack), enc(f.env), enc(f.thisVal), handlers, enc_list(f.args), comp,
+      f.ctorSlot ? 1 : 0,
+    ]);
+    i = i + 1;
+  }
+  root.push(frames);
+  return JSON.stringify(root);
+}
+
+export fn snapshot_bytes(rt: Rt): any[] {
+  const text = snapshot_text(rt);
+  const bytes: any[] = [];
+  let i = 0;
+  while (i < text.length) {
+    bytes.push(text.codePointAt(i) % 256);
+    i = i + 1;
+  }
+  return bytes;
+}
+
+export fn bytes_text(bytes: any[]): string {
+  let text = "";
+  let i = 0;
+  while (i < bytes.length) {
+    text = text + String.fromCharCode(bytes[i]);
+    i = i + 1;
+  }
+  return text;
+}
+
+export fn state_root(bytes: any[]): any[] {
+  return JSON.parse(bytes_text(bytes));
+}
+
+export fn state_source(bytes: any[]): string {
+  return state_root(bytes)[1];
+}
+
+export fn state_strict(bytes: any[]): boolean {
+  return state_root(bytes)[2] == 1;
+}
+
+export fn state_pending_name(bytes: any[]): string {
+  const root = state_root(bytes);
+  const pending = root[4];
+  if (pending == null) {
+    return "";
+  }
+  return pending[0];
+}
+
+export fn state_pending_args(bytes: any[]): string[] {
+  const root = state_root(bytes);
+  const pending = root[4];
+  if (pending == null) {
+    return [];
+  }
+  return pending[1];
+}
+
+// Restores the heap and the frames over a freshly made Rt whose program was compiled from the same
+// source and whose globals are already installed.
+export fn restore(rt: Rt, bytes: any[]): void {
+  const root = state_root(bytes);
+  const heap = rt.heap;
+  heap.cells = [];
+  heap.next = Number(root[6]);
+  const cells = root[5];
+  let i = 0;
+  while (i < cells.length) {
+    const c = cells[i];
+    const o = new HObj();
+    o.id = c[0];
+    o.brand = c[1];
+    o.props = new Map();
+    o.fn = c[5];
+    o.name = c[7];
+    o.hkind = c[8];
+    o.idx = c[9];
+    o.capThis = c[10] == 1;
+    o.ekind = c[12];
+    o.emsg = c[13];
+    heap.cells.push(o);
+    i = i + 1;
+  }
+  // References resolve only once every cell exists.
+  i = 0;
+  while (i < cells.length) {
+    const c = cells[i];
+    const o = heap.cells[i] as HObj;
+    const props = c[2];
+    let j = 0;
+    while (j < props.length) {
+      o.props.set(props[j][0], dec(heap, props[j][1]));
+      j = j + 1;
+    }
+    o.items = dec_list(heap, c[3]);
+    o.proto = dec(heap, c[4]);
+    o.env = dec(heap, c[6]);
+    o.capturedThis = dec(heap, c[11]);
+    i = i + 1;
+  }
+  rt.logs = [];
+  const logs = root[3];
+  i = 0;
+  while (i < logs.length) {
+    rt.logs.push(logs[i]);
+    i = i + 1;
+  }
+  rt.frames = [];
+  const frames = root[7];
+  i = 0;
+  while (i < frames.length) {
+    const fr = frames[i];
+    const f = new Frame();
+    f.fn = fr[0];
+    f.pc = fr[1];
+    f.stack = dec_list(heap, fr[2]);
+    f.env = dec(heap, fr[3]);
+    f.thisVal = dec(heap, fr[4]);
+    f.args = dec_list(heap, fr[6]);
+    f.ctorSlot = fr[8] == 1;
+    const handlers = fr[5];
+    f.handlers = [];
+    let j = 0;
+    while (j < handlers.length) {
+      const h = new Map();
+      h.set("catch", handlers[j][0]);
+      h.set("finally", handlers[j][1]);
+      h.set("depth", handlers[j][2]);
+      f.handlers.push(h);
+      j = j + 1;
+    }
+    const comp = fr[7];
+    if (comp == null) {
+      f.completion = null;
+    } else {
+      const c = new Completion();
+      c.type = comp[0];
+      c.value = dec(heap, comp[1]);
+      c.target = comp[2];
+      f.completion = c;
+    }
+    rt.frames.push(f);
+    i = i + 1;
+  }
+  const pending = root[4];
+  if (pending == null) {
+    rt.pending = null;
+  } else {
+    const p = new Map();
+    p.set("name", pending[0]);
+    p.set("args", pending[1]);
+    p.set("frame", pending[2]);
+    rt.pending = p;
+  }
+}

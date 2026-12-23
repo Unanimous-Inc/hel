@@ -1,0 +1,462 @@
+// hel -- values, the heap, and the coercions the reference defines over them.
+//
+// Every JavaScript value a program can name is either a primitive Tandem already has (number, string,
+// boolean, null, undefined) or an HObj living in a Heap at an integer id. The id is the reason a run
+// can be suspended at all: no part of a program's state is a native pointer, so the state is a table
+// of cells plus a table of frames, and both are writable as bytes.
+
+export class JsThrow {
+  value: any = null;
+
+  constructor(value: any) {
+    this.value = value;
+  }
+}
+
+// Brands:
+//   object   -- string-keyed properties in props, prototype in proto
+//   array    -- elements in items, other properties in props
+//   function -- a program closure: fn indexes the compiled function table, env is its captured scope
+//   native   -- a built-in or a host function, called by name
+//   error    -- an Error and its kinds
+//   env      -- a scope: bindings in props, enclosing scope in proto
+//   iter     -- a for-of / for-in cursor over items at idx
+export class HObj {
+  id: number = 0;
+  brand: string = "object";
+  props: any = null;
+  items: any[] = [];
+  proto: any = null;
+  fn: number = -1;
+  env: any = null;
+  name: string = "";
+  hkind: string = "sync";
+  idx: number = 0;
+  capturedThis: any = null;
+  capThis: boolean = false;
+  ekind: string = "";
+  emsg: string = "";
+}
+
+export class Heap {
+  cells: any[] = [];
+  next: number = 1;
+
+  alloc(brand: string): HObj {
+    const o = new HObj();
+    o.id = this.next;
+    this.next = this.next + 1;
+    o.brand = brand;
+    o.props = new Map();
+    this.cells.push(o);
+    return o;
+  }
+
+  at(id: number): HObj {
+    return this.cells[id - 1];
+  }
+}
+
+export fn is_num(v: any): boolean {
+  return kind v == "number";
+}
+
+export fn is_str(v: any): boolean {
+  return kind v == "string";
+}
+
+export fn is_bool(v: any): boolean {
+  return kind v == "boolean";
+}
+
+export fn is_object(v: any): boolean {
+  return v is HObj;
+}
+
+export fn is_nullish(v: any): boolean {
+  return v === null || v === undefined;
+}
+
+export fn new_object(h: Heap): HObj {
+  return h.alloc("object");
+}
+
+export fn new_array(h: Heap): HObj {
+  return h.alloc("array");
+}
+
+export fn new_env(h: Heap): HObj {
+  return h.alloc("env");
+}
+
+export fn make_error(h: Heap, kind: string, message: string): HObj {
+  const e = h.alloc("error");
+  e.ekind = kind;
+  e.emsg = message;
+  e.props.set("name", kind);
+  e.props.set("message", message);
+  return e;
+}
+
+export fn is_callable(v: any): boolean {
+  if (!(v is HObj)) {
+    return false;
+  }
+  const o = v as HObj;
+  return o.brand == "function" || o.brand == "native";
+}
+
+export fn js_typeof(v: any): string {
+  if (v === undefined) {
+    return "undefined";
+  }
+  if (v === null) {
+    return "object";
+  }
+  if (is_num(v)) {
+    return "number";
+  }
+  if (is_str(v)) {
+    return "string";
+  }
+  if (is_bool(v)) {
+    return "boolean";
+  }
+  if (is_callable(v)) {
+    return "function";
+  }
+  return "object";
+}
+
+export fn truthy(v: any): boolean {
+  if (v === undefined || v === null) {
+    return false;
+  }
+  if (is_bool(v)) {
+    if (v === true) {
+      return true;
+    }
+    return false;
+  }
+  if (is_num(v)) {
+    const n = v;
+    if (n != n) {
+      return false;
+    }
+    return n != 0;
+  }
+  if (is_str(v)) {
+    const s = v;
+    return s.length > 0;
+  }
+  return true;
+}
+
+export fn is_js_space(ch: string): boolean {
+  if (ch == " " || ch == "\t" || ch == "\n" || ch == "\r" || ch == "\u000b" || ch == "\u000c") {
+    return true;
+  }
+  const c = ch.codePointAt(0);
+  if (c == 0xa0 || c == 0xfeff || c == 0x1680) {
+    return true;
+  }
+  if (c >= 0x2000 && c <= 0x200a) {
+    return true;
+  }
+  return c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000;
+}
+
+export fn trim_space(s: string): string {
+  let a = 0;
+  let b = s.length;
+  while (a < b && is_js_space(s[a])) {
+    a = a + 1;
+  }
+  while (b > a && is_js_space(s[b - 1])) {
+    b = b - 1;
+  }
+  return s.slice(a, b);
+}
+
+// ToNumber. Tandem's Number() already answers the reference's answers for strings (empty is 0, a
+// numeric prefix with junk is NaN, "0x1f" is 31), so the string arm is one call.
+export fn to_number(h: Heap, v: any): number {
+  if (v === undefined) {
+    return 0 / 0;
+  }
+  if (v === null) {
+    return 0;
+  }
+  if (is_num(v)) {
+    const n = v;
+    return n;
+  }
+  if (is_bool(v)) {
+    if (v === true) {
+      return 1;
+    }
+    return 0;
+  }
+  if (is_str(v)) {
+    const s = v;
+    return Number(trim_space(s));
+  }
+  const prim = to_primitive(h, v);
+  if (prim is HObj) {
+    return 0 / 0;
+  }
+  return to_number(h, prim);
+}
+
+export fn number_to_string(n: number): string {
+  if (n != n) {
+    return "NaN";
+  }
+  if (n == 0) {
+    return "0";
+  }
+  return String(n);
+}
+
+// ToPrimitive with the string hint only: hel's objects have no valueOf, which is a boundary the
+// reference states for its own value model too.
+export fn to_primitive(h: Heap, v: any): any {
+  if (!(v is HObj)) {
+    return v;
+  }
+  const o = v as HObj;
+  if (o.brand == "array") {
+    return array_join(o, ",");
+  }
+  if (o.brand == "function" || o.brand == "native") {
+    return "function " + o.name + "() { [native code] }";
+  }
+  if (o.brand == "error") {
+    return to_string_prim(o);
+  }
+  return "[object Object]";
+}
+
+export fn array_join(a: HObj, sep: string): string {
+  let out = "";
+  let i = 0;
+  while (i < a.items.length) {
+    if (i > 0) {
+      out = out + sep;
+    }
+    const v = a.items[i];
+    if (!is_nullish(v)) {
+      out = out + to_string_prim(v);
+    }
+    i = i + 1;
+  }
+  return out;
+}
+
+fn to_string_prim(v: any): string {
+  if (v === undefined) {
+    return "undefined";
+  }
+  if (v === null) {
+    return "null";
+  }
+  if (is_str(v)) {
+    const s = v;
+    return s;
+  }
+  if (is_num(v)) {
+    const n = v;
+    return number_to_string(n);
+  }
+  if (is_bool(v)) {
+    if (v === true) {
+      return "true";
+    }
+    return "false";
+  }
+  if (v is HObj) {
+    const o = v as HObj;
+    if (o.brand == "array") {
+      return array_join(o, ",");
+    }
+    if (o.brand == "error") {
+      return o.ekind + ": " + o.emsg;
+    }
+    if (o.brand == "function" || o.brand == "native") {
+      return "function " + o.name + "() { [native code] }";
+    }
+    return "[object Object]";
+  }
+  return String(v);
+}
+
+export fn to_string(h: Heap, v: any): string {
+  return to_string_prim(v);
+}
+
+// Object.is.
+export fn same_value(a: any, b: any): boolean {
+  if (is_num(a) && is_num(b)) {
+    const x = a;
+    const y = b;
+    if (x != x) {
+      return y != y;
+    }
+    if (x == 0 && y == 0) {
+      return 1 / x == 1 / y;
+    }
+    return x == y;
+  }
+  return strict_eq(a, b);
+}
+
+export fn same_value_zero(a: any, b: any): boolean {
+  if (is_num(a) && is_num(b)) {
+    const x = a;
+    const y = b;
+    return x == y;
+  }
+  return strict_eq(a, b);
+}
+
+export fn strict_eq(a: any, b: any): boolean {
+  if (is_num(a) || is_num(b)) {
+    if (!is_num(a) || !is_num(b)) {
+      return false;
+    }
+    const x = a;
+    const y = b;
+    return x == y;
+  }
+  if (is_str(a) || is_str(b)) {
+    if (!is_str(a) || !is_str(b)) {
+      return false;
+    }
+    const x = a;
+    const y = b;
+    return x == y;
+  }
+  if (is_bool(a) || is_bool(b)) {
+    if (!is_bool(a) || !is_bool(b)) {
+      return false;
+    }
+    if (a === true) {
+      return b === true;
+    }
+    return b === false;
+  }
+  if (a === null || a === undefined || b === null || b === undefined) {
+    return a === b;
+  }
+  if (a is HObj && b is HObj) {
+    const x = a as HObj;
+    const y = b as HObj;
+    return x.id == y.id;
+  }
+  return false;
+}
+
+// Abstract equality (==), the reference's table: nullish only equals nullish, an object is compared
+// through its primitive, a boolean through its number, and a string against a number as numbers.
+export fn loose_eq(h: Heap, a: any, b: any): boolean {
+  if (is_nullish(a) || is_nullish(b)) {
+    return is_nullish(a) && is_nullish(b);
+  }
+  if (a is HObj && b is HObj) {
+    return strict_eq(a, b);
+  }
+  if (a is HObj) {
+    return loose_eq(h, to_primitive(h, a), b);
+  }
+  if (b is HObj) {
+    return loose_eq(h, a, to_primitive(h, b));
+  }
+  if (is_bool(a)) {
+    return loose_eq(h, to_number(h, a), b);
+  }
+  if (is_bool(b)) {
+    return loose_eq(h, a, to_number(h, b));
+  }
+  if (is_num(a) && is_str(b)) {
+    const n = a;
+    return n == to_number(h, b);
+  }
+  if (is_str(a) && is_num(b)) {
+    const n = b;
+    return to_number(h, a) == n;
+  }
+  return strict_eq(a, b);
+}
+
+export fn to_uint32(n: number): number {
+  if (n != n || Math.abs(n) == (1 / 0)) {
+    return 0;
+  }
+  let t = n;
+  if (t < 0) {
+    t = Math.ceil(t);
+  } else {
+    t = Math.floor(t);
+  }
+  let r = t % 4294967296;
+  if (r < 0) {
+    r = r + 4294967296;
+  }
+  return r;
+}
+
+export fn to_int32(n: number): number {
+  const u = to_uint32(n);
+  if (u >= 2147483648) {
+    return u - 4294967296;
+  }
+  return u;
+}
+
+// A value as the embedder's host function sees it: primitives as themselves, an array as a Tandem
+// array, an object as a Map, a function as a marker. Copies, never the VM's own cells.
+export fn export_value(v: any, depth: number): any {
+  if (!(v is HObj)) {
+    return v;
+  }
+  const o = v as HObj;
+  if (depth <= 0) {
+    return null;
+  }
+  if (o.brand == "array") {
+    const out: any[] = [];
+    let i = 0;
+    while (i < o.items.length) {
+      out.push(export_value(o.items[i], depth - 1));
+      i = i + 1;
+    }
+    return out;
+  }
+  if (o.brand == "error") {
+    const m = new Map();
+    m.set("name", o.ekind);
+    m.set("message", o.emsg);
+    return m;
+  }
+  if (o.brand == "function" || o.brand == "native") {
+    const m = new Map();
+    m.set("function", o.name);
+    return m;
+  }
+  const m = new Map();
+  for (const k of o.props.keys()) {
+    m.set(k, export_value(o.props.get(k), depth - 1));
+  }
+  return m;
+}
+
+// An embedder's value as the VM's. A wrapper is unwrapped by the caller (index.tdm), an HObj is
+// already a VM value, and everything else crosses as itself. There is deliberately no probe here for
+// "is this a Tandem array": reading a property an array does not have is a fatal type error in
+// Tandem rather than a miss, so a host answers its containers through the wrappers instead.
+export fn import_value(h: Heap, v: any, depth: number): any {
+  if (depth <= 0) {
+    return null;
+  }
+  return v;
+}

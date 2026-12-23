@@ -1,0 +1,24 @@
+// The result shape: an error carries a kind, a message, a line and a column.
+import { make, execute } from "../src/index.tdm";
+
+const prog = make(new Map());
+const r = execute(prog, "throw new TypeError(\"nope\");");
+assert(r.get("ok") === false, "the run failed");
+const e = r.get("error");
+assert(e.get("kind") === "TypeError", "the kind crosses: " + String(e.get("kind")));
+assert(e.get("message") === "nope", "the message crosses");
+assert(e.get("location").get("line") === 1, "the line is named");
+
+const p2 = make(new Map());
+const r2 = execute(p2, "let x = ;");
+assert(r2.get("ok") === false, "a syntax error is a failure");
+assert(r2.get("error").get("kind") === "SyntaxError", "a parse failure is a SyntaxError");
+
+const p3 = make(new Map());
+const r3 = execute(p3, "function f() { throw new RangeError(\"deep\"); } f();");
+assert(r3.get("error").get("kind") === "RangeError", "an error thrown two frames down still crosses");
+
+const p4 = make(new Map());
+const r4 = execute(p4, "try { throw new Error(\"a\"); } catch (e) { return e.message; }");
+assert(r4.get("value") === "\"a\"", "try and catch are the program's own");
+println("errors ok");

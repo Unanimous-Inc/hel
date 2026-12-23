@@ -1,0 +1,27 @@
+// Suspend to bytes and resume, in this process first: the answer arrives from outside the run.
+import { make, execute, resume, host_async, state_bytes, source_of, waiting_host } from "../src/index.tdm";
+
+const hosts = new Map();
+hosts.set("ask", host_async((args: any[], call: any): any => {
+  return null;
+}));
+
+const prog = make(hosts);
+const r = execute(prog, "const greeting = \"hi\"; const answer = ask(1); return [greeting, answer, answer * 2];");
+assert(r.get("ok") === "suspended", "the run suspended on the host call");
+const bytes = state_bytes(r);
+assert(bytes.length > 0, "the run left bytes: " + String(bytes.length));
+assert(waiting_host(bytes) === "host:ask", "the state names the call it waits on: " + waiting_host(bytes));
+assert(source_of(bytes).slice(0, 4) === "cons", "the state carries the source it was compiled from");
+
+const state = new Map();
+state.set("src", source_of(bytes));
+state.set("host", waiting_host(bytes));
+state.set("args", []);
+state.set("bytes", bytes);
+
+const prog2 = make(hosts);
+const r2 = resume(prog2, state, 41);
+assert(r2.get("ok") === true, "the resumed run finished: " + String(r2.get("error")));
+assert(r2.get("value") === "[\"hi\",41,82]", "the answer reached the waiting frame: " + r2.get("value"));
+println("suspension ok");

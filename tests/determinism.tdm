@@ -1,0 +1,29 @@
+// The same program twice is the same answer, and a snapshot is the same bytes twice.
+import { make, execute, host_async, state_bytes } from "../src/index.tdm";
+
+const source = "const xs = [1, 2, 3, 4]; let total = 0; for (const x of xs) { total = total + x * x; } return { total: total, keys: Object.keys({ a: 1, b: 2 }) };";
+const p1 = make(new Map());
+const a = execute(p1, source);
+const p2 = make(new Map());
+const b = execute(p2, source);
+assert(a.get("value") === b.get("value"), "two runs agree: " + a.get("value") + " vs " + b.get("value"));
+
+const hosts = new Map();
+hosts.set("wait", host_async((args: any[], call: any): any => null));
+const s1 = make(hosts);
+const r1 = execute(s1, "const x = 1; wait(); return x;");
+const s2 = make(hosts);
+const r2 = execute(s2, "const x = 1; wait(); return x;");
+const b1 = state_bytes(r1);
+const b2 = state_bytes(r2);
+assert(b1.length == b2.length, "two snapshots are the same length");
+let i = 0;
+let same = true;
+while (i < b1.length) {
+  if (b1[i] != b2[i]) {
+    same = false;
+  }
+  i = i + 1;
+}
+assert(same, "two snapshots of the same state are the same bytes");
+println("determinism ok");

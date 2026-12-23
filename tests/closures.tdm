@@ -1,0 +1,16 @@
+// Functions, closures and recursion.
+import { make, execute } from "../src/index.tdm";
+
+const prog = make(new Map());
+const r = execute(prog, "function counter() { let n = 0; return function () { n = n + 1; return n; }; } const next = counter(); next(); next(); return next();");
+assert(r.get("ok") === true, "the program ran: " + String(r.get("error")));
+assert(r.get("value") === "3", "a closure keeps its binding alive");
+
+const p2 = make(new Map());
+const r2 = execute(p2, "function fib(n) { if (n < 2) { return n; } return fib(n - 1) + fib(n - 2); } return fib(10);");
+assert(r2.get("value") === "55", "recursion answers 55: " + r2.get("value"));
+
+const p3 = make(new Map());
+const r3 = execute(p3, "const add = (a, b) => a + b; const double = n => add(n, n); return [1, 2, 3].map(double);");
+assert(r3.get("value") === "[2,4,6]", "arrows and array callbacks: " + r3.get("value"));
+println("closures ok");

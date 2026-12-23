@@ -1,0 +1,17 @@
+// Arithmetic and precedence, through the whole pipeline: source, bytecode, VM.
+import { make, execute } from "../src/index.tdm";
+
+const prog = make(new Map());
+const r = execute(prog, "return 1 + 2 * 3 - 4 / 2;");
+assert(r.get("ok") === true, "the program ran");
+assert(r.get("value") === "5", "1 + 2 * 3 - 4 / 2 is 5");
+assert(r.get("logs").length === 0, "no logs");
+
+const p2 = make(new Map());
+const r2 = execute(p2, "return [7 % 3, -7 % 3, 2 ** 10, 5 & 3, 5 | 3, 1 << 4, 256 >>> 2];");
+assert(r2.get("value") === "[1,-1,1024,1,7,16,64]", "operators answer the reference's values: " + r2.get("value"));
+
+const p3 = make(new Map());
+const r3 = execute(p3, "return \"a\" + 1 + 2;");
+assert(r3.get("value") === "\"a12\"", "a string on the left concatenates");
+println("arithmetic ok");

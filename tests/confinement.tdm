@@ -1,0 +1,24 @@
+// No ambient capability. A program that reaches for a file, a socket, a process or a clock gets a
+// clean ReferenceError naming the name it reached for -- not a file, not a network, not a clock.
+import { make, execute } from "../src/index.tdm";
+
+const names = ["import", "fetch", "require", "process", "Date", "eval", "setTimeout", "WebSocket", "XMLHttpRequest", "globalThis.process"];
+const prog = make(new Map());
+let i = 0;
+while (i < names.length) {
+  const attempt = execute(prog, "return typeof " + names[i] + ";");
+  assert(attempt.get("ok") === true, "typeof does not throw for " + names[i]);
+  assert(attempt.get("value") === "\"undefined\"", names[i] + " is not reachable: " + String(attempt.get("value")));
+  i = i + 1;
+}
+
+const calls = ["fetch(\"https://example.com\")", "require(\"fs\")", "process.exit(1)", "new Date()", "setTimeout(1)"];
+i = 0;
+const p2 = make(new Map());
+while (i < calls.length) {
+  const r = execute(p2, "return " + calls[i] + ";");
+  assert(r.get("ok") === false, calls[i] + " must fail");
+  assert(r.get("error").get("kind") === "ReferenceError", calls[i] + " fails as a ReferenceError: " + String(r.get("error").get("kind")));
+  i = i + 1;
+}
+println("confinement ok");

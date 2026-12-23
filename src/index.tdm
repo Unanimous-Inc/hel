@@ -1,0 +1,406 @@
+// hel -- the package's public surface: a confined JavaScript runtime for programs that call
+// schema-described tools, with a run that can be saved to bytes and resumed in another process.
+
+import { compile, Prog } from "./compile.tdm";
+import { json_stringify } from "./builtins.tdm";
+import { Rt, rt_new, run, invoke_sync, RUN_DONE, RUN_SUSPENDED, RUN_STOPPED } from "./vm.tdm";
+import {
+  snapshot_bytes, restore, state_root, state_source, state_pending_name, state_pending_args,
+} from "./snapshot.tdm";
+import {
+  HObj, JsThrow, make_error, export_value, import_value, is_num, is_str, is_bool, new_array,
+  new_object,
+} from "./value.tdm";
+import { SyntaxIssue } from "./lexer.tdm";
+
+// A host function as the embedder writes it: it takes the call's arguments as plain Tandem values
+// (numbers, strings, booleans, arrays, Maps) and answers one.
+export class HostFn {
+  f: any = null;
+  kind: string = "sync";
+
+  constructor(f: any, kind: string) {
+    this.f = f;
+    this.kind = kind;
+  }
+}
+
+// A failure a host wants the program to see, instead of its own exception.
+export class HostFailure {
+  kind: string = "Error";
+  message: string = "";
+
+  constructor(kind: string, message: string) {
+    this.kind = kind;
+    this.message = message;
+  }
+}
+
+// A host answering a container writes it through one of these, because Tandem cannot ask a value
+// whether it is an array or a Map without risking a fatal type error on the other one.
+export class HostArray {
+  xs: any[] = [];
+
+  constructor(xs: any[]) {
+    this.xs = xs;
+  }
+}
+
+export class HostObject {
+  entries: any = null;
+
+  constructor(entries: any) {
+    this.entries = entries;
+  }
+}
+
+export fn list(xs: any[]): HostArray {
+  return new HostArray(xs);
+}
+
+export fn object(entries: any): HostObject {
+  return new HostObject(entries);
+}
+
+export fn host(f: any): HostFn {
+  return new HostFn(f, "sync");
+}
+
+// A host call a program can only make by suspending: the run stops at the call, and the answer given
+// to resume() is the call's result.
+export fn host_async(f: any): HostFn {
+  return new HostFn(f, "async");
+}
+
+export fn fail(kind: string, message: string): HostFailure {
+  return new HostFailure(kind, message);
+}
+
+export class Program {
+  rt: any = null;
+  hosts: any = null;
+  limit: number = 0;
+}
+
+export fn make(hosts: any): Program {
+  const p = new Program();
+  p.hosts = hosts == null ? new Map() : hosts;
+  return p;
+}
+
+fn install_hosts(prog: Program): void {
+  const rt = prog.rt as Rt;
+  rt.host_call = host_call;
+  for (const name of prog.hosts.keys()) {
+    const h = prog.hosts.get(name) as HostFn;
+    const o = rt.heap.alloc("native");
+    o.name = "host:" + name;
+    o.hkind = h.kind;
+    rt.hosts.set(name, h);
+    const g = rt.globals as HObj;
+    g.props.set(name, o);
+  }
+}
+
+fn host_answer(rt: any, v: any): any {
+  if (v is HostArray) {
+    const box = v as HostArray;
+    const a = new_array(rt.heap);
+    let i = 0;
+    while (i < box.xs.length) {
+      a.items.push(host_answer(rt, box.xs[i]));
+      i = i + 1;
+    }
+    return a;
+  }
+  if (v is HostObject) {
+    const box = v as HostObject;
+    const o = new_object(rt.heap);
+    for (const k of box.entries.keys()) {
+      o.props.set(String(k), host_answer(rt, box.entries.get(k)));
+    }
+    return o;
+  }
+  return v;
+}
+
+fn host_call(rt: any, name: string, args: any[]): any {
+  const hosts: any = rt.hosts;
+  if (!hosts.has(name)) {
+    throw new JsThrow(make_error(rt.heap, "InternalError", "no host function named " + name));
+  }
+  const h = hosts.get(name) as HostFn;
+  const exported: any[] = [];
+  let i = 0;
+  while (i < args.length) {
+    exported.push(export_value(args[i], 12));
+    i = i + 1;
+  }
+  const call = new Map();
+  call.set("name", name);
+  call.set("signal", null);
+  let result: any = undefined;
+  result = h.f(exported, call);
+  if (result is HostFailure) {
+    const bad = result as HostFailure;
+    throw new JsThrow(make_error(rt.heap, bad.kind, bad.message));
+  }
+  if (result is HostArray) {
+    const box = result as HostArray;
+    const a = new_array(rt.heap);
+    let j = 0;
+    while (j < box.xs.length) {
+      a.items.push(host_answer(rt, box.xs[j]));
+      j = j + 1;
+    }
+    return a;
+  }
+  if (result is HostObject) {
+    const box = result as HostObject;
+    const o = new_object(rt.heap);
+    for (const k of box.entries.keys()) {
+      o.props.set(String(k), host_answer(rt, box.entries.get(k)));
+    }
+    return o;
+  }
+  return import_value(rt.heap, result, 12);
+}
+
+// ---- results --------------------------------------------------------------------------------
+
+fn type_name(v: any): string {
+  if (!(v is HObj)) {
+    return kind v;
+  }
+  const o = v as HObj;
+  if (o.brand == "array") {
+    return "array";
+  }
+  if (o.brand == "function" || o.brand == "native") {
+    return "function";
+  }
+  if (o.brand == "error") {
+    return o.ekind;
+  }
+  return "object";
+}
+
+fn result_map(rt: any, ok: boolean): any {
+  const m = new Map();
+  m.set("ok", ok);
+  const logs: any[] = [];
+  if (rt != null) {
+    let i = 0;
+    while (i < rt.logs.length) {
+      logs.push(rt.logs[i]);
+      i = i + 1;
+    }
+  }
+  m.set("logs", logs);
+  m.set("warnings", []);
+  m.set("truncated", false);
+  return m;
+}
+
+fn location_map(): any {
+  const m = new Map();
+  m.set("line", 1);
+  m.set("column", 1);
+  return m;
+}
+
+fn ok_result(rt: any, value: any): any {
+  const m = result_map(rt, true);
+  m.set("value", json_stringify(rt, value));
+  m.set("type", type_name(value));
+  const meta = new Map();
+  m.set("metadata", meta);
+  return m;
+}
+
+fn error_result(rt: any, kind: string, message: string, line: number, column: number): any {
+  const m = result_map(rt, false);
+  const e = new Map();
+  e.set("kind", kind);
+  e.set("message", message);
+  const loc = new Map();
+  loc.set("line", line);
+  loc.set("column", column);
+  e.set("location", loc);
+  e.set("suggestions", []);
+  m.set("error", e);
+  return m;
+}
+
+fn suspended_result(rt: any): any {
+  const m = result_map(rt, true);
+  m.set("ok", "suspended");
+  const pending = rt.pending;
+  const state = new Map();
+  state.set("host", pending.get("name"));
+  state.set("args", pending.get("args"));
+  state.set("bytes", snapshot_bytes(rt));
+  m.set("state", state);
+  return m;
+}
+
+// ---- running --------------------------------------------------------------------------------
+
+fn err_text(e: any): string {
+  return to_text(e);
+}
+
+fn to_text(e: any): string {
+  if (e is SyntaxIssue) {
+    const s = e as SyntaxIssue;
+    return s.message;
+  }
+  return String(e);
+}
+
+// The line of the instruction a run stopped at, for a diagnostic that names somewhere real.
+fn failure_line(rt: any): number {
+  if (rt == null || rt.frames.length == 0) {
+    return 1;
+  }
+  const f = rt.frames[rt.frames.length - 1];
+  const fnrec = rt.prog.fns[f.fn];
+  if (fnrec.code.length == 0) {
+    return 1;
+  }
+  let pc = f.pc - 1;
+  if (pc < 0) {
+    pc = 0;
+  }
+  if (pc >= fnrec.code.length) {
+    pc = fnrec.code.length - 1;
+  }
+  return fnrec.code[pc].line;
+}
+
+export fn execute(prog: Program, source: string): any {
+  let compiled: any = null;
+  try {
+    compiled = compile(source);
+  } catch (e) {
+    if (e is SyntaxIssue) {
+      const s = e as SyntaxIssue;
+      return error_result(null, "SyntaxError", s.message, s.line, s.col);
+    }
+    return error_result(null, "InternalError", to_text(e), 1, 1);
+  }
+  prog.rt = rt_new(compiled);
+  const rt = prog.rt as Rt;
+  rt.limit = prog.limit;
+  rt.invoke = invoke_sync;
+  install_hosts(prog);
+  let result = RUN_DONE;
+  try {
+    result = run(rt);
+  } catch (e) {
+    return thrown_result(rt, e);
+  }
+  return outcome(rt, result);
+}
+
+// A program's own exception, as the diagnostic the reference reports.
+fn thrown_result(rt: any, e: any): any {
+  if (e is JsThrow) {
+    const t = e as JsThrow;
+    const v = t.value;
+    if (v is HObj && (v as HObj).brand == "error") {
+      const err = v as HObj;
+      return error_result(rt, err.ekind, err.emsg, failure_line(rt), 1);
+    }
+    return error_result(rt, "Uncaught", "uncaught " + to_text(v), failure_line(rt), 1);
+  }
+  if (e is SyntaxIssue) {
+    const s = e as SyntaxIssue;
+    return error_result(rt, "SyntaxError", s.message, s.line, s.col);
+  }
+  return error_result(rt, "InternalError", to_text(e), 1, 1);
+}
+
+fn outcome(rt: any, status: number): any {
+  if (status == RUN_SUSPENDED) {
+    return suspended_result(rt);
+  }
+  // A held module value: the program's own `return`.
+  return ok_result(rt, rt.retval);
+}
+
+// The answer a resumed host call gets, delivered to the frame that was waiting for it.
+export fn resume(prog: Program, state: any, answer: any): any {
+  const source = state.get("src");
+  let compiled: any = null;
+  try {
+    compiled = compile(source);
+  } catch (e) {
+    return error_result(null, "SyntaxError", to_text(e), 1, 1);
+  }
+  prog.rt = rt_new(compiled);
+  const rt = prog.rt as Rt;
+  rt.limit = prog.limit;
+  rt.invoke = invoke_sync;
+  install_hosts(prog);
+  const pending = new Map();
+  pending.set("name", state.get("host"));
+  pending.set("args", state.get("args"));
+  const bytes = state.get("bytes");
+  restore(rt, bytes);
+  const waiting = rt.pending;
+  if (waiting == null) {
+    return error_result(rt, "InternalError", "the saved run has no host call waiting", 1, 1);
+  }
+  rt.pending = null;
+  const frameIndex = waiting.get("frame");
+  if (frameIndex < 0 || frameIndex >= rt.frames.length) {
+    return error_result(rt, "InternalError", "the saved run names a frame that is not there", 1, 1);
+  }
+  const frame = rt.frames[frameIndex];
+  frame.stack.push(answer);
+  let result2 = RUN_DONE;
+  try {
+    result2 = run(rt);
+  } catch (e) {
+    return thrown_result(rt, e);
+  }
+  return outcome(rt, result2);
+}
+
+// The whole outcome as one JSON-shaped Map, for a caller that would rather print it.
+export fn to_json(prog: Program, result: any): string {
+  return JSON.stringify(result_json(result));
+}
+
+fn result_json(result: any): any {
+  return result;
+}
+
+// A snapshot as the bytes a caller writes anywhere it likes.
+export fn state_bytes(result: any): any[] {
+  if (result.get("ok") != "suspended") {
+    return [];
+  }
+  const state = result.get("state");
+  return state.get("bytes");
+}
+
+// What a saved run is: the source it was compiled from, the host call it is waiting on, and that
+// call's arguments (as JSON text, one per argument).
+export fn source_of(bytes: any[]): string {
+  return state_source(bytes);
+}
+
+export fn waiting_host(bytes: any[]): string {
+  return state_pending_name(bytes);
+}
+
+export fn waiting_arguments(bytes: any[]): string[] {
+  return state_pending_args(bytes);
+}
+
+// Run a program to its first host call and report the bytes, in one step, for a CLI.
+export fn run_to_suspension(prog: Program, source: string): any {
+  return execute(prog, source);
+}

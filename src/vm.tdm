@@ -1,0 +1,1251 @@
+// hel -- the VM: frames, scopes, property access and the instruction loop.
+//
+// A run is `rt.frames`, a stack of Frames whose every value is a primitive or a heap id. That is the
+// entire reason a suspended run can cross a process boundary: there is nothing in it that a pointer
+// could have addressed.
+
+import {
+  HObj, Heap, JsThrow, new_object, new_array, new_env, make_error, is_callable, is_nullish, is_num,
+  is_str, is_bool, truthy, to_number, to_string, js_typeof, strict_eq, same_value, same_value_zero,
+  loose_eq, to_int32, to_uint32, export_value, import_value,
+} from "./value.tdm";
+import { Prog, Fn } from "./compile.tdm";
+import * as op from "./opcodes.tdm";
+import {
+  call_native, install_globals, array_method, string_method, number_method, is_index_key, json_stringify,
+} from "./builtins.tdm";
+
+export class Completion {
+  type: string = "normal";
+  value: any = null;
+  target: number = 0;
+}
+
+export class Frame {
+  fn: number = 0;
+  pc: number = 0;
+  stack: any[] = [];
+  env: any = null;
+  thisVal: any = null;
+  handlers: any[] = [];
+  args: any[] = [];
+  completion: any = null;
+  ctorSlot: boolean = false;
+}
+
+export class Rt {
+  heap: any = null;
+  prog: any = null;
+  globals: any = null;
+  frames: Frame[] = [];
+  logs: string[] = [];
+  hosts: any = null;
+  pending: any = null;
+  strict: boolean = false;
+  maxDepth: number = 2000;
+  steps: number = 0;
+  limit: number = 0;
+  invoke: any = null;
+  host_call: any = null;
+  mkerr: any = null;
+  metadata: any = null;
+  retval: any = null;
+  baseLevel: number = 0;
+  native_called: boolean = false;
+  native_value: any = null;
+}
+
+export fn rt_new(prog: Prog): Rt {
+  const rt = new Rt();
+  rt.heap = new Heap();
+  rt.prog = prog;
+  rt.strict = prog.strict;
+  rt.globals = new_env(rt.heap);
+  rt.hosts = new Map();
+  install_globals(rt);
+  const f = new Frame();
+  f.fn = 0;
+  f.env = rt.globals;
+  f.thisVal = undefined;
+  rt.frames.push(f);
+  return rt;
+}
+
+// ---- scopes ---------------------------------------------------------------------------------
+
+export fn env_get(rt: Rt, env: any, name: string): any {
+  let e: any = env;
+  while (e is HObj) {
+    const o = e as HObj;
+    if (o.props.has(name)) {
+      return o.props.get(name);
+    }
+    e = o.proto;
+  }
+  throw new JsThrow(make_error(rt.heap, "ReferenceError", name + " is not defined"));
+}
+
+export fn env_has(env: any, name: string): boolean {
+  let e: any = env;
+  while (e is HObj) {
+    const o = e as HObj;
+    if (o.props.has(name)) {
+      return true;
+    }
+    e = o.proto;
+  }
+  return false;
+}
+
+export fn env_declare(rt: Rt, env: any, name: string): void {
+  const o = env as HObj;
+  if (!o.props.has(name)) {
+    o.props.set(name, undefined);
+  }
+}
+
+export fn env_define(rt: Rt, env: any, name: string, value: any): void {
+  const o = env as HObj;
+  o.props.set(name, value);
+}
+
+export fn env_store(rt: Rt, env: any, name: string, value: any): void {
+  let e: any = env;
+  while (e is HObj) {
+    const o = e as HObj;
+    if (o.props.has(name)) {
+      o.props.set(name, value);
+      return;
+    }
+    e = o.proto;
+  }
+  if (rt.strict) {
+    throw new JsThrow(make_error(rt.heap, "ReferenceError", name + " is not defined"));
+  }
+  const g = rt.globals as HObj;
+  g.props.set(name, value);
+}
+
+// ---- property access ------------------------------------------------------------------------
+
+fn native_ref(rt: Rt, name: string, thisVal: any): HObj {
+  const o = rt.heap.alloc("native");
+  o.name = name;
+  o.hkind = "sync";
+  o.props.set("$this", thisVal);
+  return o;
+}
+
+export fn get_prop(rt: Rt, obj: any, key: string): any {
+  if (obj is HObj) {
+    const o = obj as HObj;
+    if (o.brand == "array") {
+      if (key == "length") {
+        return o.items.length;
+      }
+      if (is_index_key(key)) {
+        const i = Number(key);
+        if (i < o.items.length) {
+          return o.items[i];
+        }
+        return undefined;
+      }
+      if (o.props.has(key)) {
+        return o.props.get(key);
+      }
+      const m = array_method(key);
+      if (m != "") {
+        return native_ref(rt, m, obj);
+      }
+      let p: any = o.proto;
+      while (p is HObj) {
+        const po = p as HObj;
+        if (po.props.has(key)) {
+          return po.props.get(key);
+        }
+        p = po.proto;
+      }
+      return undefined;
+    }
+    if (o.brand == "function" || o.brand == "native") {
+      if (o.props.has(key)) {
+        return o.props.get(key);
+      }
+      if (key == "name") {
+        return o.name;
+      }
+      if (key == "length") {
+        return 0;
+      }
+      if (key == "call" || key == "apply") {
+        return native_ref(rt, "Function.prototype." + key, obj);
+      }
+      if (key == "prototype") {
+        const proto = new_object(rt.heap);
+        proto.props.set("constructor", obj);
+        o.props.set("prototype", proto);
+        return proto;
+      }
+      return undefined;
+    }
+    if (o.brand == "error") {
+      if (o.props.has(key)) {
+        return o.props.get(key);
+      }
+      if (key == "toString") {
+        return native_ref(rt, "Error.prototype.toString", obj);
+      }
+      if (key == "stack") {
+        return o.ekind + ": " + o.emsg;
+      }
+      return undefined;
+    }
+    if (o.props.has(key)) {
+      return o.props.get(key);
+    }
+    let p: any = o.proto;
+    while (p is HObj) {
+      const po = p as HObj;
+      if (po.props.has(key)) {
+        return po.props.get(key);
+      }
+      p = po.proto;
+    }
+    return undefined;
+  }
+  if (is_str(obj)) {
+    const s = obj;
+    if (key == "length") {
+      return s.length;
+    }
+    if (is_index_key(key)) {
+      const i = Number(key);
+      if (i < s.length) {
+        return s[i];
+      }
+      return undefined;
+    }
+    const m = string_method(key);
+    if (m != "") {
+      return native_ref(rt, m, obj);
+    }
+    return undefined;
+  }
+  if (is_num(obj)) {
+    const m = number_method(key);
+    if (m != "") {
+      return native_ref(rt, m, obj);
+    }
+    return undefined;
+  }
+  if (is_bool(obj)) {
+    if (key == "toString") {
+      return native_ref(rt, "Boolean.prototype.toString", obj);
+    }
+    return undefined;
+  }
+  if (obj === null) {
+    throw new JsThrow(make_error(rt.heap, "TypeError", "Cannot read properties of null (reading '" + key + "')"));
+  }
+  throw new JsThrow(make_error(rt.heap, "TypeError", "Cannot read properties of undefined (reading '" + key + "')"));
+}
+
+export fn set_prop(rt: Rt, obj: any, key: string, value: any): void {
+  if (obj is HObj) {
+    const o = obj as HObj;
+    if (o.brand == "array") {
+      if (key == "length") {
+        const n = to_number(rt.heap, value);
+        let i = 0;
+        while (i < n) {
+          if (i >= o.items.length) {
+            o.items.push(undefined);
+          }
+          i = i + 1;
+        }
+        if (n < o.items.length) {
+          const trimmed: any[] = [];
+          let j = 0;
+          while (j < n) {
+            trimmed.push(o.items[j]);
+            j = j + 1;
+          }
+          o.items = trimmed;
+        }
+        return;
+      }
+      if (is_index_key(key)) {
+        const i = Number(key);
+        while (o.items.length <= i) {
+          o.items.push(undefined);
+        }
+        o.items[i] = value;
+        return;
+      }
+      o.props.set(key, value);
+      return;
+    }
+    o.props.set(key, value);
+    return;
+  }
+  if (obj === null || obj === undefined) {
+    throw new JsThrow(make_error(rt.heap, "TypeError", "Cannot set properties of " + (obj === null ? "null" : "undefined") + " (setting '" + key + "')"));
+  }
+  // A primitive property write is a no-op in sloppy mode and a TypeError in strict mode.
+  if (rt.strict) {
+    throw new JsThrow(make_error(rt.heap, "TypeError", "Cannot create property '" + key + "' on " + js_typeof(obj)));
+  }
+}
+
+export fn get_index(rt: Rt, obj: any, key: any): any {
+  if (is_num(key)) {
+    const n = key as number;
+    if (obj is HObj) {
+      const o = obj as HObj;
+      if (o.brand == "array") {
+        if (n >= 0 && n < o.items.length) {
+          return o.items[n];
+        }
+        return undefined;
+      }
+    }
+    return get_prop(rt, obj, to_string(rt.heap, key));
+  }
+  return get_prop(rt, obj, to_string(rt.heap, key));
+}
+
+export fn set_index(rt: Rt, obj: any, key: any, value: any): void {
+  set_prop(rt, obj, to_string(rt.heap, key), value);
+}
+
+// ---- calls ----------------------------------------------------------------------------------
+
+fn make_frame(rt: Rt, callee: HObj, thisVal: any, args: any[]): Frame {
+  const fnrec = rt.prog.fns[callee.fn];
+  const f = new Frame();
+  f.fn = callee.fn;
+  f.env = new_env(rt.heap);
+  const e = f.env as HObj;
+  e.proto = callee.env;
+  f.thisVal = thisVal;
+  f.args = args;
+  let i = 0;
+  while (i < fnrec.params.length) {
+    if (i < args.length) {
+      e.props.set(fnrec.params[i], args[i]);
+    } else {
+      e.props.set(fnrec.params[i], undefined);
+    }
+    i = i + 1;
+  }
+  return f;
+}
+
+// Pushes a call: a program function becomes a frame, a native one answers now.
+export fn call_value(rt: Rt, callee: any, thisVal: any, args: any[]): any {
+  rt.native_called = false;
+  if (!(callee is HObj)) {
+    throw new JsThrow(make_error(rt.heap, "TypeError", to_string(rt.heap, callee) + " is not a function"));
+  }
+  const o = callee as HObj;
+  if (o.brand == "function") {
+    if (rt.frames.length >= rt.maxDepth) {
+      throw new JsThrow(make_error(rt.heap, "RangeError", "Maximum call stack size exceeded"));
+    }
+    const t = o.capThis ? o.capturedThis : thisVal;
+    rt.frames.push(make_frame(rt, o, t, args));
+    return undefined;
+  }
+  if (o.brand == "native") {
+    const self = o.props.has("$this") ? o.props.get("$this") : thisVal;
+    if (o.hkind == "async" || o.hkind == "durable") {
+      rt.pending = make_pending(rt, o, self, args);
+      return undefined;
+    }
+    const answered = call_native(rt, o, self, args);
+    rt.native_called = true;
+    rt.native_value = answered;
+    return answered;
+  }
+  throw new JsThrow(make_error(rt.heap, "TypeError", "value is not a function"));
+}
+
+fn make_pending(rt: Rt, callee: HObj, thisVal: any, args: any[]): any {
+  const p = new Map();
+  p.set("name", callee.name);
+  // The arguments travel as JSON text: a snapshot must survive undefined, NaN and nesting, and the
+  // JSON serializer in the built-ins already answers exactly that.
+  const texts: string[] = [];
+  let i = 0;
+  while (i < args.length) {
+    texts.push(json_stringify(rt, args[i]));
+    i = i + 1;
+  }
+  p.set("args", texts);
+  p.set("frame", rt.frames.length - 1);
+  return p;
+}
+
+// ---- the loop -------------------------------------------------------------------------------
+
+export const RUN_DONE: number = 1;
+export const RUN_SUSPENDED: number = 2;
+export const RUN_STOPPED: number = 3;
+
+fn frame_fn(rt: Rt, f: Frame): Fn {
+  return rt.prog.fns[f.fn];
+}
+
+fn pop(rt: Rt, f: Frame): any {
+  if (f.stack.length == 0) {
+    throw new JsThrow(make_error(rt.heap, "InternalError", "operand stack underflow"));
+  }
+  return f.stack.pop();
+}
+
+fn finish(rt: Rt, f: Frame, completion: any): number {
+  // A return, throw or jump that leaves this frame first runs every finally block still open.
+  while (f.handlers.length > 0) {
+    const h = f.handlers.pop();
+    const fin = h.get("finally");
+    if (fin >= 0) {
+      f.completion = completion;
+      f.pc = fin;
+      const depth = h.get("depth");
+      while (f.stack.length > depth) {
+        f.stack.pop();
+      }
+      return 0;
+    }
+  }
+  if (completion.type == "return") {
+    const value = completion.value;
+    rt.frames.pop();
+    if (rt.frames.length == 0) {
+      rt.pending = null;
+      rt.metadata = value;
+      rt.retval = value;
+      return RUN_DONE;
+    }
+    if (rt.frames.length == rt.baseLevel) {
+      rt.retval = value;
+      return RUN_STOPPED;
+    }
+    const caller = rt.frames[rt.frames.length - 1];
+    if (f.ctorSlot) {
+      if (value is HObj) {
+        caller.stack[caller.stack.length - 1] = value;
+      }
+    } else {
+      caller.stack.push(value);
+    }
+    return 0;
+  }
+  if (completion.type == "jump") {
+    f.pc = completion.target;
+    return 0;
+  }
+  // A throw with no handler left leaves the run.
+  throw new JsThrow(completion.value);
+}
+
+fn throw_value(rt: Rt, f: Frame, value: any): number {
+  while (f.handlers.length > 0) {
+    const h = f.handlers.pop();
+    const depth = h.get("depth");
+    while (f.stack.length > depth) {
+      f.stack.pop();
+    }
+    const catcher = h.get("catch");
+    if (catcher >= 0) {
+      f.stack.push(value);
+      f.pc = catcher;
+      return 0;
+    }
+    const fin = h.get("finally");
+    if (fin >= 0) {
+      const c = new Completion();
+      c.type = "throw";
+      c.value = value;
+      f.completion = c;
+      f.pc = fin;
+      return 0;
+    }
+  }
+  throw new JsThrow(value);
+}
+
+export fn run(rt: Rt): number {
+  while (true) {
+    if (rt.frames.length == 0) {
+      return RUN_DONE;
+    }
+    const f = rt.frames[rt.frames.length - 1];
+    try {
+      const outcome = run_frame(rt, f);
+      if (outcome != 0) {
+        return outcome;
+      }
+    } catch (e) {
+      if (e is JsThrow) {
+        const thrown = e as JsThrow;
+        throw_value(rt, f, thrown.value);
+        continue;
+      }
+      throw e;
+    }
+  }
+  return RUN_DONE;
+}
+
+// One instruction, on the frame it belongs to. A program's own exception is thrown as a JsThrow and
+// caught by the loop above, which is where a frame's handler stack is available.
+fn run_frame(rt: Rt, f: Frame): number {
+  const fnrec = frame_fn(rt, f);
+    if (f.pc >= fnrec.code.length) {
+      const c = new Completion();
+      c.type = "return";
+      c.value = undefined;
+      const r = finish(rt, f, c);
+      if (r != 0) {
+        return r;
+      }
+      return 0;
+    }
+    const ins = fnrec.code[f.pc];
+    f.pc = f.pc + 1;
+    rt.steps = rt.steps + 1;
+    if (rt.limit > 0 && rt.steps > rt.limit) {
+      throw new JsThrow(make_error(rt.heap, "RangeError", "the run passed its step budget"));
+    }
+    const opcode = ins.op;
+    if (opcode == op.OP_PUSH) {
+      f.stack.push(ins.a);
+      return 0;
+    }
+    if (opcode == op.OP_PUSH_UNDEF) {
+      f.stack.push(undefined);
+      return 0;
+    }
+    if (opcode == op.OP_PUSH_NULL) {
+      f.stack.push(null);
+      return 0;
+    }
+    if (opcode == op.OP_POP) {
+      f.stack.pop();
+      return 0;
+    }
+    if (opcode == op.OP_DUP) {
+      f.stack.push(f.stack[f.stack.length - 1]);
+      return 0;
+    }
+    if (opcode == op.OP_LOAD) {
+      f.stack.push(env_get(rt, f.env, ins.a));
+      return 0;
+    }
+    if (opcode == op.OP_STORE) {
+      const v = pop(rt, f);
+      env_store(rt, f.env, ins.a, v);
+      f.stack.push(v);
+      return 0;
+    }
+    if (opcode == op.OP_DECLARE) {
+      env_declare(rt, f.env, ins.a);
+      return 0;
+    }
+    if (opcode == op.OP_MAKE_FUNC) {
+      const c = rt.heap.alloc("function");
+      c.fn = ins.a as number;
+      c.env = f.env;
+      const target = rt.prog.fns[ins.a as number];
+      c.name = target.name;
+      if (ins.b == 1) {
+        c.capThis = true;
+        c.capturedThis = f.thisVal;
+      }
+      f.stack.push(c);
+      return 0;
+    }
+    if (opcode == op.OP_GET_PROP) {
+      const obj = pop(rt, f);
+      f.stack.push(get_prop(rt, obj, ins.a));
+      return 0;
+    }
+    if (opcode == op.OP_SET_PROP) {
+      const value = pop(rt, f);
+      const obj = pop(rt, f);
+      set_prop(rt, obj, ins.a, value);
+      f.stack.push(value);
+      return 0;
+    }
+    if (opcode == op.OP_GET_INDEX) {
+      const key = pop(rt, f);
+      const obj = pop(rt, f);
+      f.stack.push(get_index(rt, obj, key));
+      return 0;
+    }
+    if (opcode == op.OP_SET_INDEX) {
+      const value = pop(rt, f);
+      const key = pop(rt, f);
+      const obj = pop(rt, f);
+      set_index(rt, obj, key, value);
+      f.stack.push(value);
+      return 0;
+    }
+    if (opcode == op.OP_NEW_OBJ) {
+      f.stack.push(new_object(rt.heap));
+      return 0;
+    }
+    if (opcode == op.OP_NEW_ARR) {
+      f.stack.push(new_array(rt.heap));
+      return 0;
+    }
+    if (opcode == op.OP_ARR_PUSH) {
+      const value = pop(rt, f);
+      const arr = f.stack[f.stack.length - 1] as HObj;
+      arr.items.push(value);
+      return 0;
+    }
+    if (opcode == op.OP_ARR_SPREAD) {
+      const src = pop(rt, f);
+      const arr = f.stack[f.stack.length - 1] as HObj;
+      spread_into(rt, arr, src);
+      return 0;
+    }
+    if (opcode == op.OP_OBJ_SET) {
+      const value = pop(rt, f);
+      const key = pop(rt, f);
+      const obj = pop(rt, f) as HObj;
+      obj.props.set(to_string(rt.heap, key), value);
+      return 0;
+    }
+    if (opcode == op.OP_OBJ_SPREAD) {
+      const src = pop(rt, f);
+      const obj = f.stack[f.stack.length - 1] as HObj;
+      let i = 0;
+      if (src is HObj) {
+        const so = src as HObj;
+        if (so.brand == "array") {
+          while (i < so.items.length) {
+            obj.props.set(String(i), so.items[i]);
+            i = i + 1;
+          }
+        } else {
+          for (const k of so.props.keys()) {
+            obj.props.set(k, so.props.get(k));
+          }
+        }
+      }
+      return 0;
+    }
+    if (opcode == op.OP_CALL) {
+      const argc = ins.a as number;
+      const args = take_args(rt, f, argc);
+      const callee = pop(rt, f);
+      call_value(rt, callee, undefined, args);
+      if (rt.pending != null) {
+        return RUN_SUSPENDED;
+      }
+      if (rt.native_called) {
+        f.stack.push(rt.native_value);
+      }
+      return 0;
+    }
+    if (opcode == op.OP_CALL_METHOD) {
+      const argc = ins.b as number;
+      const args = take_args(rt, f, argc);
+      let key = ins.a as string;
+      if (key == "") {
+        key = to_string(rt.heap, pop(rt, f));
+      }
+      const obj = pop(rt, f);
+      const callee = get_prop(rt, obj, key);
+      if (!is_callable(callee)) {
+        throw new JsThrow(make_error(rt.heap, "TypeError", to_string(rt.heap, obj) + "." + key + " is not a function"));
+      }
+      call_value(rt, callee, obj, args);
+      if (rt.pending != null) {
+        return RUN_SUSPENDED;
+      }
+      if (rt.native_called) {
+        f.stack.push(rt.native_value);
+      }
+      return 0;
+    }
+    if (opcode == op.OP_OPT_CALL) {
+      const argc = ins.b as number;
+      const args = take_args(rt, f, argc);
+      const obj = pop(rt, f);
+      if (is_nullish(obj)) {
+        f.stack.push(undefined);
+        return 0;
+      }
+      throw new JsThrow(make_error(rt.heap, "TypeError", "optional calls need a member name in this runtime"));
+    }
+    if (opcode == op.OP_NEW) {
+      const argc = ins.a as number;
+      const args = take_args(rt, f, argc);
+      const callee = pop(rt, f);
+      construct_push(rt, f, callee, args);
+      if (rt.pending != null) {
+        return RUN_SUSPENDED;
+      }
+      return 0;
+    }
+    if (opcode == op.OP_RETURN) {
+      const value = pop(rt, f);
+      const c = new Completion();
+      c.type = "return";
+      c.value = value;
+      const r = finish(rt, f, c);
+      if (r != 0) {
+        return r;
+      }
+      return 0;
+    }
+    if (opcode == op.OP_JMP) {
+      f.pc = ins.a as number;
+      return 0;
+    }
+    if (opcode == op.OP_JMP_IF_FALSE) {
+      const v = pop(rt, f);
+      if (!truthy(v)) {
+        f.pc = ins.a as number;
+      }
+      return 0;
+    }
+    if (opcode == op.OP_JMP_IF_TRUE) {
+      const v = pop(rt, f);
+      if (truthy(v)) {
+        f.pc = ins.a as number;
+      }
+      return 0;
+    }
+    if (opcode == op.OP_JMP_IF_TRUE_POP) {
+      const v = pop(rt, f);
+      if (truthy(v)) {
+        f.pc = ins.a as number;
+      }
+      return 0;
+    }
+    if (opcode == op.OP_JMP_IF_FALSE_POP) {
+      const v = pop(rt, f);
+      if (!truthy(v)) {
+        f.pc = ins.a as number;
+      }
+      return 0;
+    }
+    if (opcode == op.OP_JMP_IF_NOT_NULLISH_POP) {
+      const v = pop(rt, f);
+      if (!is_nullish(v)) {
+        f.pc = ins.a as number;
+      }
+      return 0;
+    }
+    if (opcode == op.OP_JMP_IF_NOT_UNDEFINED) {
+      if (f.stack[f.stack.length - 1] !== undefined) {
+        f.pc = ins.a as number;
+      } else {
+        f.stack.pop();
+      }
+      return 0;
+    }
+    if (opcode == op.OP_ADD) {
+      const b = pop(rt, f);
+      const a = pop(rt, f);
+      f.stack.push(add_values(rt, a, b));
+      return 0;
+    }
+    if (opcode == op.OP_SUB || opcode == op.OP_MUL || opcode == op.OP_DIV || opcode == op.OP_MOD || opcode == op.OP_POW) {
+      const b = pop(rt, f);
+      const a = pop(rt, f);
+      const x = to_number(rt.heap, a);
+      const y = to_number(rt.heap, b);
+      if (opcode == op.OP_SUB) { f.stack.push(x - y); return 0; }
+      if (opcode == op.OP_MUL) { f.stack.push(x * y); return 0; }
+      if (opcode == op.OP_DIV) { f.stack.push(x / y); return 0; }
+      if (opcode == op.OP_MOD) { f.stack.push(x % y); return 0; }
+      f.stack.push(Math.pow(x, y));
+      return 0;
+    }
+    if (opcode == op.OP_EQ || opcode == op.OP_NE) {
+      const b = pop(rt, f);
+      const a = pop(rt, f);
+      const r = loose_eq(rt.heap, a, b);
+      f.stack.push(opcode == op.OP_EQ ? r : !r);
+      return 0;
+    }
+    if (opcode == op.OP_SEQ || opcode == op.OP_SNEQ) {
+      const b = pop(rt, f);
+      const a = pop(rt, f);
+      const r = strict_eq(a, b);
+      f.stack.push(opcode == op.OP_SEQ ? r : !r);
+      return 0;
+    }
+    if (opcode == op.OP_LT || opcode == op.OP_LE || opcode == op.OP_GT || opcode == op.OP_GE) {
+      const b = pop(rt, f);
+      const a = pop(rt, f);
+      f.stack.push(compare(rt, opcode, a, b));
+      return 0;
+    }
+    if (opcode == op.OP_BAND || opcode == op.OP_BOR || opcode == op.OP_BXOR || opcode == op.OP_SHL || opcode == op.OP_SHR || opcode == op.OP_USHR) {
+      const b = pop(rt, f);
+      const a = pop(rt, f);
+      const x = to_int32(to_number(rt.heap, a));
+      const shift = to_uint32(to_number(rt.heap, b)) % 32;
+      if (opcode == op.OP_BAND) {
+        f.stack.push(x & to_int32(to_number(rt.heap, b)));
+        return 0;
+      }
+      if (opcode == op.OP_BOR) {
+        f.stack.push(x | to_int32(to_number(rt.heap, b)));
+        return 0;
+      }
+      if (opcode == op.OP_BXOR) {
+        f.stack.push(x ^ to_int32(to_number(rt.heap, b)));
+        return 0;
+      }
+      if (opcode == op.OP_SHL) {
+        f.stack.push(to_int32(x * Math.pow(2, shift)));
+        return 0;
+      }
+      if (opcode == op.OP_SHR) {
+        f.stack.push(to_int32(Math.floor(x / Math.pow(2, shift))));
+        return 0;
+      }
+      const u = to_uint32(to_number(rt.heap, a));
+      f.stack.push(Math.floor(u / Math.pow(2, shift)));
+      return 0;
+    }
+    if (opcode == op.OP_NEG) {
+      f.stack.push(-to_number(rt.heap, pop(rt, f)));
+      return 0;
+    }
+    if (opcode == op.OP_POS) {
+      f.stack.push(to_number(rt.heap, pop(rt, f)));
+      return 0;
+    }
+    if (opcode == op.OP_NOT) {
+      f.stack.push(!truthy(pop(rt, f)));
+      return 0;
+    }
+    if (opcode == op.OP_BITNOT) {
+      f.stack.push(to_int32(~to_int32(to_number(rt.heap, pop(rt, f)))));
+      return 0;
+    }
+    if (opcode == op.OP_TYPEOF) {
+      f.stack.push(js_typeof(pop(rt, f)));
+      return 0;
+    }
+    if (opcode == op.OP_TYPEOF_NAME) {
+      if (env_has(f.env, ins.a as string)) {
+        f.stack.push(js_typeof(env_get(rt, f.env, ins.a as string)));
+      } else {
+        f.stack.push("undefined");
+      }
+      return 0;
+    }
+    if (opcode == op.OP_VOID) {
+      pop(rt, f);
+      f.stack.push(undefined);
+      return 0;
+    }
+    if (opcode == op.OP_DELETE) {
+      const v = pop(rt, f);
+      f.stack.push(true);
+      return 0;
+    }
+    if (opcode == op.OP_LOAD_THIS) {
+      f.stack.push(f.thisVal);
+      return 0;
+    }
+    if (opcode == op.OP_THROW) {
+      const v = pop(rt, f);
+      throw_value(rt, f, v);
+      return 0;
+    }
+    if (opcode == op.OP_TRY) {
+      const h = new Map();
+      h.set("catch", ins.a);
+      h.set("finally", ins.b);
+      h.set("depth", f.stack.length);
+      f.handlers.push(h);
+      return 0;
+    }
+    if (opcode == op.OP_POP_HANDLER) {
+      f.handlers.pop();
+      return 0;
+    }
+    if (opcode == op.OP_SET_COMPLETION) {
+      const c = new Completion();
+      c.type = ins.a as string;
+      if (c.type == "return") {
+        c.value = pop(rt, f);
+      } else if (c.type == "jump") {
+        c.target = ins.b as number;
+      }
+      f.completion = c;
+      return 0;
+    }
+    if (opcode == op.OP_FINALLY_END) {
+      const c = f.completion;
+      f.completion = null;
+      if (c == null) {
+        return 0;
+      }
+      if (c.type == "normal") {
+        return 0;
+      }
+      if (c.type == "jump") {
+        f.pc = c.target;
+        return 0;
+      }
+      const r = finish(rt, f, c);
+      if (r != 0) {
+        return r;
+      }
+      return 0;
+    }
+    if (opcode == op.OP_ITER) {
+      const src = pop(rt, f);
+      f.stack.push(make_iter(rt, src, ins.a as string));
+      return 0;
+    }
+    if (opcode == op.OP_ITER_NEXT) {
+      const it = f.stack[f.stack.length - 1] as HObj;
+      if (it.idx >= it.items.length) {
+        f.stack.pop();
+        f.pc = ins.a as number;
+        return 0;
+      }
+      const v = it.items[it.idx];
+      it.idx = it.idx + 1;
+      f.stack.push(v);
+      return 0;
+    }
+    if (opcode == op.OP_ITER_CLOSE) {
+      f.stack.pop();
+      return 0;
+    }
+    if (opcode == op.OP_REST) {
+      const start = ins.a as number;
+      const arr = new_array(rt.heap);
+      let i = start;
+      while (i < f.args.length) {
+        arr.items.push(f.args[i]);
+        i = i + 1;
+      }
+      f.stack.push(arr);
+      return 0;
+    }
+    if (opcode == op.OP_IN) {
+      const obj = pop(rt, f);
+      const key = pop(rt, f);
+      f.stack.push(in_object(rt, key, obj));
+      return 0;
+    }
+    if (opcode == op.OP_INSTANCEOF) {
+      const ctor = pop(rt, f);
+      const value = pop(rt, f);
+      f.stack.push(instance_of(rt, value, ctor));
+      return 0;
+    }
+    if (opcode == op.OP_TO_STRING_KEY) {
+      const v = pop(rt, f);
+      f.stack.push(to_string(rt.heap, v));
+      return 0;
+    }
+    if (opcode == op.OP_NOP) {
+      return 0;
+    }
+  throw new JsThrow(make_error(rt.heap, "InternalError", "unknown opcode " + String(opcode)));
+  return 0;
+}
+
+fn take_args(rt: Rt, f: Frame, argc: number): any[] {
+  if (argc < 0) {
+    const arr = pop(rt, f) as HObj;
+    return arr.items;
+  }
+  const out: any[] = [];
+  if (argc == 0) {
+    return out;
+  }
+  const start = f.stack.length - argc;
+  let i = start;
+  while (i < f.stack.length) {
+    out.push(f.stack[i]);
+    i = i + 1;
+  }
+  while (f.stack.length > start) {
+    f.stack.pop();
+  }
+  return out;
+}
+
+fn spread_into(rt: Rt, arr: HObj, src: any): void {
+  if (src is HObj) {
+    const o = src as HObj;
+    if (o.brand == "array") {
+      let i = 0;
+      while (i < o.items.length) {
+        arr.items.push(o.items[i]);
+        i = i + 1;
+      }
+      return;
+    }
+    if (o.brand == "iter") {
+      let i = o.idx;
+      while (i < o.items.length) {
+        arr.items.push(o.items[i]);
+        i = i + 1;
+      }
+      return;
+    }
+    throw new JsThrow(make_error(rt.heap, "TypeError", "value is not iterable"));
+  }
+  if (is_str(src)) {
+    const s = src;
+    let i = 0;
+    while (i < s.length) {
+      arr.items.push(s[i]);
+      i = i + 1;
+    }
+    return;
+  }
+  throw new JsThrow(make_error(rt.heap, "TypeError", to_string(rt.heap, src) + " is not iterable"));
+}
+
+fn make_iter(rt: Rt, src: any, mode: string): HObj {
+  const it = rt.heap.alloc("iter");
+  it.idx = 0;
+  if (mode == "keys") {
+    if (src is HObj) {
+      const o = src as HObj;
+      if (o.brand == "array") {
+        let i = 0;
+        while (i < o.items.length) {
+          it.items.push(String(i));
+          i = i + 1;
+        }
+        return it;
+      }
+      for (const k of o.props.keys()) {
+        it.items.push(k);
+      }
+      return it;
+    }
+    if (is_str(src)) {
+      const s = src;
+      let i = 0;
+      while (i < s.length) {
+        it.items.push(String(i));
+        i = i + 1;
+      }
+      return it;
+    }
+    return it;
+  }
+  if (src is HObj) {
+    const o = src as HObj;
+    if (o.brand == "array" || o.brand == "iter") {
+      let i = 0;
+      while (i < o.items.length) {
+        it.items.push(o.items[i]);
+        i = i + 1;
+      }
+      return it;
+    }
+    throw new JsThrow(make_error(rt.heap, "TypeError", "value is not iterable"));
+  }
+  if (is_str(src)) {
+    const s = src;
+    let i = 0;
+    while (i < s.length) {
+      it.items.push(s[i]);
+      i = i + 1;
+    }
+    return it;
+  }
+  throw new JsThrow(make_error(rt.heap, "TypeError", to_string(rt.heap, src) + " is not iterable"));
+}
+
+export fn add_values(rt: Rt, a: any, b: any): any {
+  // The reference's `+`: a primitive on either side means string concatenation is possible, so both
+  // sides are made primitive first and a string on either side concatenates.
+  let x = a;
+  let y = b;
+  if (x is HObj) {
+    const o = x as HObj;
+    if (o.brand == "array" || o.brand == "object" || o.brand == "error") {
+      x = to_string(rt.heap, x);
+    } else {
+      x = to_string(rt.heap, x);
+    }
+  }
+  if (y is HObj) {
+    y = to_string(rt.heap, y);
+  }
+  if (is_str(x) || is_str(y)) {
+    return to_string(rt.heap, x) + to_string(rt.heap, y);
+  }
+  return to_number(rt.heap, x) + to_number(rt.heap, y);
+}
+
+fn compare(rt: Rt, opcode: number, a: any, b: any): boolean {
+  if (is_str(a) && is_str(b)) {
+    const x = a;
+    const y = b;
+    if (opcode == op.OP_LT) { return x < y; }
+    if (opcode == op.OP_LE) { return x <= y; }
+    if (opcode == op.OP_GT) { return x > y; }
+    return x >= y;
+  }
+  const x = to_number(rt.heap, a);
+  const y = to_number(rt.heap, b);
+  if (opcode == op.OP_LT) { return x < y; }
+  if (opcode == op.OP_LE) { return x <= y; }
+  if (opcode == op.OP_GT) { return x > y; }
+  return x >= y;
+}
+
+fn double_lshift(x: number, by: number): number {
+  let r = x;
+  let i = 0;
+  while (i < by) {
+    r = r * 2;
+    i = i + 1;
+  }
+  return r;
+}
+
+fn floor_div_pow2(x: number, by: number): number {
+  const d = double_lshift(1, by);
+  return Math.floor(x / d);
+}
+
+fn in_object(rt: Rt, key: any, obj: any): boolean {
+  const k = to_string(rt.heap, key);
+  if (obj is HObj) {
+    const o = obj as HObj;
+    if (o.brand == "array") {
+      if (is_index_key(k)) {
+        return Number(k) < o.items.length;
+      }
+      if (k == "length") {
+        return true;
+      }
+    }
+    let p: any = o;
+    while (p is HObj) {
+      const po = p as HObj;
+      if (po.props.has(k)) {
+        return true;
+      }
+      p = po.proto;
+    }
+    return false;
+  }
+  if (is_str(obj)) {
+    const s = obj;
+    if (k == "length") {
+      return true;
+    }
+    if (is_index_key(k)) {
+      return Number(k) < s.length;
+    }
+  }
+  throw new JsThrow(make_error(rt.heap, "TypeError", "Cannot use 'in' on " + js_typeof(obj)));
+}
+
+fn instance_of(rt: Rt, value: any, ctor: any): boolean {
+  if (!(ctor is HObj)) {
+    throw new JsThrow(make_error(rt.heap, "TypeError", "Right-hand side of 'instanceof' is not callable"));
+  }
+  const c = ctor as HObj;
+  if (!is_callable(value)) {
+    if (is_str(value) || is_num(value) || is_bool(value)) {
+      return false;
+    }
+  }
+  if (c.name == "Error" && value is HObj) {
+    return (value as HObj).brand == "error";
+  }
+  if (c.name == "TypeError" && value is HObj) {
+    return (value as HObj).ekind == "TypeError";
+  }
+  if (c.name == "RangeError" && value is HObj) {
+    return (value as HObj).ekind == "RangeError";
+  }
+  if (c.name == "SyntaxError" && value is HObj) {
+    return (value as HObj).ekind == "SyntaxError";
+  }
+  if (c.name == "ReferenceError" && value is HObj) {
+    return (value as HObj).ekind == "ReferenceError";
+  }
+  if (c.name == "Array" && value is HObj) {
+    return (value as HObj).brand == "array";
+  }
+  if (c.name == "Function" && value is HObj) {
+    return is_callable(value);
+  }
+  if (!(value is HObj)) {
+    return false;
+  }
+  const proto = c.props.has("prototype") ? c.props.get("prototype") : null;
+  if (!(proto is HObj)) {
+    return false;
+  }
+  let p: any = (value as HObj).proto;
+  while (p is HObj) {
+    if ((p as HObj).id == (proto as HObj).id) {
+      return true;
+    }
+    p = (p as HObj).proto;
+  }
+  return false;
+}
+
+export fn construct_push(rt: Rt, f: Frame, callee: any, args: any[]): void {
+  if (!(callee is HObj)) {
+    throw new JsThrow(make_error(rt.heap, "TypeError", to_string(rt.heap, callee) + " is not a constructor"));
+  }
+  const c = callee as HObj;
+  if (c.brand == "native") {
+    f.stack.push(call_native(rt, c, undefined, args));
+    return;
+  }
+  if (c.brand != "function") {
+    throw new JsThrow(make_error(rt.heap, "TypeError", to_string(rt.heap, callee) + " is not a constructor"));
+  }
+  if (!c.props.has("prototype")) {
+    const proto = new_object(rt.heap);
+    proto.props.set("constructor", c);
+    c.props.set("prototype", proto);
+  }
+  const obj = new_object(rt.heap);
+  obj.proto = c.props.get("prototype");
+  f.stack.push(obj);
+  call_value(rt, c, obj, args);
+  if (rt.pending == null) {
+    rt.frames[rt.frames.length - 1].ctorSlot = true;
+  }
+}
+
+// A native built-in calling back into the program (an array callback, a sort comparator) runs the
+// loop until the callee's own frame returns, and takes its value.
+export fn invoke_sync(rt: Rt, callee: any, thisVal: any, args: any[]): any {
+  const base = rt.frames.length;
+  const savedBase = rt.baseLevel;
+  rt.baseLevel = base;
+  call_value(rt, callee, thisVal, args);
+  if (rt.pending != null) {
+    throw new JsThrow(make_error(rt.heap, "TypeError", "a host call that suspends cannot run inside a built-in callback here"));
+  }
+  const status = run(rt);
+  rt.baseLevel = savedBase;
+  if (status == RUN_SUSPENDED) {
+    return undefined;
+  }
+  return rt.retval;
+}

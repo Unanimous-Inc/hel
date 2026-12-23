@@ -1,0 +1,33 @@
+hel: test262 250f204f23a9249ff204be2baec29600faae7b75
+kept 2380 of 3378 files from 62 directories
+
+excluded, by reason:
+     382  flag generated
+     116  boundary
+      96  include propertyHelper.js
+      62  feature BigInt
+      48  flag noStrict
+      40  feature Symbol.species
+      36  feature Reflect.construct
+      36  feature Symbol
+      27  feature Proxy
+      27  feature Symbol.isConcatSpreadable
+      23  feature resizable-arraybuffer
+      18  feature tail-call-optimization
+      15  feature Symbol.toPrimitive
+      15  include compareArray.js
+       8  feature cross-realm
+       7  feature Symbol.split
+       7  feature async-functions
+       7  feature async-iteration
+       7  feature generators
+       5  feature class-static-block
+       5  feature optional-catch-binding
+       4  feature TypedArray
+       3  feature for-in-order
+       2  feature u180e
+       1  feature Object.is
+       1  feature coalesce-expression
+
+missing directories:
+  language/expressions/remainder

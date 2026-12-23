@@ -1,0 +1,1979 @@
+// hel -- the built-ins a confined program still gets: the language's own object surface, Math, JSON,
+// the array and string methods. Nothing here reaches a file, a socket, a clock or a process.
+
+import {
+  HObj, Heap, JsThrow, new_object, new_array, make_error, is_callable, is_nullish, is_num, is_str,
+  is_bool, truthy, to_number, to_string, js_typeof, strict_eq, same_value, same_value_zero, loose_eq, to_int32,
+  to_uint32, trim_space,
+} from "./value.tdm";
+
+export fn is_index_key(key: string): boolean {
+  if (key.length == 0 || key.length > 10) {
+    return false;
+  }
+  if (key.length > 1 && key[0] == "0") {
+    return false;
+  }
+  let i = 0;
+  while (i < key.length) {
+    const ch = key[i];
+    if (ch < "0" || ch > "9") {
+      return false;
+    }
+    i = i + 1;
+  }
+  return true;
+}
+
+fn def(rt: any, obj: HObj, key: string, native: string): void {
+  const f = rt.heap.alloc("native");
+  f.name = native;
+  f.hkind = "sync";
+  obj.props.set(key, f);
+}
+
+fn def_value(rt: any, obj: HObj, key: string, value: any): void {
+  obj.props.set(key, value);
+}
+
+fn fail(rt: any, kind: string, message: string): any {
+  throw new JsThrow(make_error(rt.heap, kind, message));
+}
+
+// ---- method name tables ---------------------------------------------------------------------
+
+export fn array_method(key: string): string {
+  if (key == "push" || key == "pop" || key == "shift" || key == "unshift" || key == "slice"
+    || key == "splice" || key == "concat" || key == "join" || key == "reverse" || key == "indexOf"
+    || key == "lastIndexOf" || key == "includes" || key == "map" || key == "filter" || key == "forEach"
+    || key == "reduce" || key == "reduceRight" || key == "some" || key == "every" || key == "find"
+    || key == "findIndex" || key == "findLast" || key == "findLastIndex" || key == "sort"
+    || key == "fill" || key == "flat" || key == "flatMap" || key == "at" || key == "toString"
+    || key == "keys" || key == "values" || key == "entries" || key == "copyWithin") {
+    return "Array.prototype." + key;
+  }
+  return "";
+}
+
+export fn string_method(key: string): string {
+  if (key == "charAt" || key == "charCodeAt" || key == "codePointAt" || key == "at" || key == "slice"
+    || key == "substring" || key == "substr" || key == "indexOf" || key == "lastIndexOf"
+    || key == "includes" || key == "startsWith" || key == "endsWith" || key == "split"
+    || key == "trim" || key == "trimStart" || key == "trimLeft" || key == "trimEnd"
+    || key == "trimRight" || key == "toUpperCase" || key == "toLowerCase" || key == "toLocaleUpperCase"
+    || key == "toLocaleLowerCase" || key == "concat" || key == "repeat" || key == "padStart"
+    || key == "padEnd" || key == "replace" || key == "replaceAll" || key == "toString"
+    || key == "valueOf" || key == "normalize" || key == "localeCompare") {
+    return "String.prototype." + key;
+  }
+  return "";
+}
+
+export fn number_method(key: string): string {
+  if (key == "toString" || key == "toFixed" || key == "toPrecision" || key == "toExponential"
+    || key == "valueOf" || key == "toLocaleString") {
+    return "Number.prototype." + key;
+  }
+  return "";
+}
+
+// ---- globals --------------------------------------------------------------------------------
+
+export fn install_globals(rt: any): void {
+  const g = rt.globals as HObj;
+  const globalObj = new_object(rt.heap);
+  g.props.set("globalThis", globalObj);
+  def_value(rt, g, "NaN", 0 / 0);
+  def_value(rt, g, "Infinity", 1 / 0);
+  def_value(rt, g, "undefined", undefined);
+
+  const math = new_object(rt.heap);
+  def(rt, math, "abs", "Math.abs");
+  def(rt, math, "floor", "Math.floor");
+  def(rt, math, "ceil", "Math.ceil");
+  def(rt, math, "round", "Math.round");
+  def(rt, math, "trunc", "Math.trunc");
+  def(rt, math, "sign", "Math.sign");
+  def(rt, math, "sqrt", "Math.sqrt");
+  def(rt, math, "cbrt", "Math.cbrt");
+  def(rt, math, "pow", "Math.pow");
+  def(rt, math, "max", "Math.max");
+  def(rt, math, "min", "Math.min");
+  def(rt, math, "exp", "Math.exp");
+  def(rt, math, "log", "Math.log");
+  def(rt, math, "log2", "Math.log2");
+  def(rt, math, "log10", "Math.log10");
+  def(rt, math, "hypot", "Math.hypot");
+  def(rt, math, "imul", "Math.imul");
+  def(rt, math, "clz32", "Math.clz32");
+  def(rt, math, "fround", "Math.fround");
+  def(rt, math, "sin", "Math.sin");
+  def(rt, math, "cos", "Math.cos");
+  def(rt, math, "tan", "Math.tan");
+  def(rt, math, "asin", "Math.asin");
+  def(rt, math, "acos", "Math.acos");
+  def(rt, math, "atan", "Math.atan");
+  def(rt, math, "atan2", "Math.atan2");
+  def_value(rt, math, "PI", 3.141592653589793);
+  def_value(rt, math, "E", 2.718281828459045);
+  def_value(rt, math, "LN2", 0.6931471805599453);
+  def_value(rt, math, "LN10", 2.302585092994046);
+  def_value(rt, math, "LOG2E", 1.4426950408889634);
+  def_value(rt, math, "LOG10E", 0.4342944819032518);
+  def_value(rt, math, "SQRT2", 1.4142135623730951);
+  def_value(rt, math, "SQRT1_2", 0.7071067811865476);
+  g.props.set("Math", math);
+  globalObj.props.set("Math", math);
+
+  const json = new_object(rt.heap);
+  def(rt, json, "stringify", "JSON.stringify");
+  def(rt, json, "parse", "JSON.parse");
+  g.props.set("JSON", json);
+  globalObj.props.set("JSON", json);
+
+  const console = new_object(rt.heap);
+  def(rt, console, "log", "console.log");
+  def(rt, console, "error", "console.error");
+  def(rt, console, "warn", "console.warn");
+  def(rt, console, "info", "console.info");
+  g.props.set("console", console);
+  globalObj.props.set("console", console);
+
+  const object = rt.heap.alloc("native");
+  object.name = "Object";
+  def(rt, object, "keys", "Object.keys");
+  def(rt, object, "values", "Object.values");
+  def(rt, object, "entries", "Object.entries");
+  def(rt, object, "assign", "Object.assign");
+  def(rt, object, "create", "Object.create");
+  def(rt, object, "getPrototypeOf", "Object.getPrototypeOf");
+  def(rt, object, "setPrototypeOf", "Object.setPrototypeOf");
+  def(rt, object, "freeze", "Object.freeze");
+  def(rt, object, "seal", "Object.seal");
+  def(rt, object, "preventExtensions", "Object.preventExtensions");
+  def(rt, object, "isFrozen", "Object.isFrozen");
+  def(rt, object, "isSealed", "Object.isSealed");
+  def(rt, object, "isExtensible", "Object.isExtensible");
+  def(rt, object, "is", "Object.is");
+  def(rt, object, "hasOwn", "Object.hasOwn");
+  def(rt, object, "defineProperty", "Object.defineProperty");
+  def(rt, object, "defineProperties", "Object.defineProperties");
+  def(rt, object, "getOwnPropertyNames", "Object.getOwnPropertyNames");
+  def(rt, object, "getOwnPropertyDescriptor", "Object.getOwnPropertyDescriptor");
+  def(rt, object, "fromEntries", "Object.fromEntries");
+  def(rt, object, "groupBy", "Object.groupBy");
+  g.props.set("Object", object);
+  globalObj.props.set("Object", object);
+
+  const array = rt.heap.alloc("native");
+  array.name = "Array";
+  def(rt, array, "isArray", "Array.isArray");
+  def(rt, array, "from", "Array.from");
+  def(rt, array, "of", "Array.of");
+  const arrayProto = new_object(rt.heap);
+  arrayProto.props.set("constructor", array);
+  array.props.set("prototype", arrayProto);
+  g.props.set("Array", array);
+  globalObj.props.set("Array", array);
+
+  const string = rt.heap.alloc("native");
+  string.name = "String";
+  def(rt, string, "fromCharCode", "String.fromCharCode");
+  def(rt, string, "fromCodePoint", "String.fromCodePoint");
+  g.props.set("String", string);
+  globalObj.props.set("String", string);
+
+  const number = rt.heap.alloc("native");
+  number.name = "Number";
+  def(rt, number, "isInteger", "Number.isInteger");
+  def(rt, number, "isSafeInteger", "Number.isSafeInteger");
+  def(rt, number, "isNaN", "Number.isNaN");
+  def(rt, number, "isFinite", "Number.isFinite");
+  def(rt, number, "parseInt", "parseInt");
+  def(rt, number, "parseFloat", "parseFloat");
+  def_value(rt, number, "MAX_SAFE_INTEGER", 9007199254740991);
+  def_value(rt, number, "MIN_SAFE_INTEGER", -9007199254740991);
+  def_value(rt, number, "MAX_VALUE", 1.7976931348623157e308);
+  def_value(rt, number, "MIN_VALUE", 5e-324);
+  def_value(rt, number, "EPSILON", 2.220446049250313e-16);
+  def_value(rt, number, "POSITIVE_INFINITY", 1 / 0);
+  def_value(rt, number, "NEGATIVE_INFINITY", -1 / 0);
+  def_value(rt, number, "NaN", 0 / 0);
+  g.props.set("Number", number);
+  globalObj.props.set("Number", number);
+
+  const boolean = rt.heap.alloc("native");
+  boolean.name = "Boolean";
+  g.props.set("Boolean", boolean);
+  globalObj.props.set("Boolean", boolean);
+
+  const kinds: string[] = ["Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "InternalError"];
+  let i = 0;
+  while (i < kinds.length) {
+    const e = rt.heap.alloc("native");
+    e.name = kinds[i];
+    g.props.set(kinds[i], e);
+    globalObj.props.set(kinds[i], e);
+    i = i + 1;
+  }
+
+  def(rt, g, "parseInt", "parseInt");
+  def(rt, g, "parseFloat", "parseFloat");
+  def(rt, g, "isNaN", "isNaN");
+  def(rt, g, "isFinite", "isFinite");
+  globalObj.props.set("parseInt", g.props.get("parseInt"));
+  globalObj.props.set("parseFloat", g.props.get("parseFloat"));
+  globalObj.props.set("isNaN", g.props.get("isNaN"));
+  globalObj.props.set("isFinite", g.props.get("isFinite"));
+}
+
+// ---- JSON -----------------------------------------------------------------------------------
+
+fn json_quote(s: string): string {
+  return JSON.stringify(s);
+}
+
+fn json_write(rt: any, v: any, out: any, depth: number, stack: any[]): void {
+  if (depth > 200) {
+    fail(rt, "RangeError", "JSON.stringify: the value is nested too deeply");
+  }
+  if (v is HObj) {
+    const o = v as HObj;
+    let k = 0;
+    while (k < stack.length) {
+      if (stack[k] == o.id) {
+        fail(rt, "TypeError", "Converting circular structure to JSON");
+      }
+      k = k + 1;
+    }
+    if (o.brand == "array") {
+      stack.push(o.id);
+      out.s = out.s + "[";
+      let i = 0;
+      while (i < o.items.length) {
+        if (i > 0) {
+          out.s = out.s + ",";
+        }
+        const el = o.items[i];
+        if (el === undefined || is_callable(el)) {
+          out.s = out.s + "null";
+        } else {
+          json_write(rt, el, out, depth + 1, stack);
+        }
+        i = i + 1;
+      }
+      out.s = out.s + "]";
+      stack.pop();
+      return;
+    }
+    if (o.brand == "function" || o.brand == "native" || o.brand == "error" && false) {
+      out.s = out.s + "null";
+      return;
+    }
+    stack.push(o.id);
+    out.s = out.s + "{";
+    let first = true;
+    for (const key of o.props.keys()) {
+      const val = o.props.get(key);
+      if (val === undefined || is_callable(val)) {
+        continue;
+      }
+      if (!first) {
+        out.s = out.s + ",";
+      }
+      first = false;
+      out.s = out.s + json_quote(key) + ":";
+      json_write(rt, val, out, depth + 1, stack);
+    }
+    if (o.brand == "error") {
+      if (!o.props.has("message")) {
+        if (!first) {
+          out.s = out.s + ",";
+        }
+        out.s = out.s + json_quote("message") + ":" + json_quote(o.emsg);
+      }
+    }
+    out.s = out.s + "}";
+    stack.pop();
+    return;
+  }
+  if (v === undefined || is_callable(v)) {
+    out.s = out.s + "null";
+    return;
+  }
+  if (v === null) {
+    out.s = out.s + "null";
+    return;
+  }
+  if (is_str(v)) {
+    out.s = out.s + json_quote(v);
+    return;
+  }
+  if (is_num(v)) {
+    const n = v;
+    if (n != n || Math.abs(n) == (1 / 0)) {
+      out.s = out.s + "null";
+      return;
+    }
+    out.s = out.s + to_string(rt.heap, n);
+    return;
+  }
+  if (is_bool(v)) {
+    if (v === true) {
+      out.s = out.s + "true";
+    } else {
+      out.s = out.s + "false";
+    }
+    return;
+  }
+  out.s = out.s + "null";
+}
+
+class Out {
+  s: string = "";
+}
+
+export fn json_stringify(rt: any, v: any): any {
+  if (is_callable(v)) {
+    return undefined;
+  }
+  await_none();
+  const out = new Out();
+  const stack: any[] = [];
+  json_write(rt, v, out, 0, stack);
+  return out.s;
+}
+
+fn await_none(): void {
+}
+
+class JsonParser {
+  s: string = "";
+  i: number = 0;
+  rt: any = null;
+
+  error(message: string): void {
+    fail(this.rt, "SyntaxError", message);
+  }
+
+  ws(): void {
+    while (this.i < this.s.length) {
+      const ch = this.s[this.i];
+      if (ch == " " || ch == "\t" || ch == "\n" || ch == "\r") {
+        this.i = this.i + 1;
+        continue;
+      }
+      return;
+    }
+  }
+
+  value(): any {
+    this.ws();
+    if (this.i >= this.s.length) {
+      this.error("Unexpected end of JSON input");
+    }
+    const ch = this.s[this.i];
+    if (ch == "{") {
+      return this.object();
+    }
+    if (ch == "[") {
+      return this.array();
+    }
+    if (ch == "\"" || ch == "'") {
+      return this.string();
+    }
+    if (ch == "-" || (ch >= "0" && ch <= "9")) {
+      return this.number();
+    }
+    if (this.s.slice(this.i, this.i + 4) == "true") {
+      this.i = this.i + 4;
+      return true;
+    }
+    if (this.s.slice(this.i, this.i + 5) == "false") {
+      this.i = this.i + 5;
+      return false;
+    }
+    if (this.s.slice(this.i, this.i + 4) == "null") {
+      this.i = this.i + 4;
+      return null;
+    }
+    this.error("Unexpected token " + ch + " in JSON");
+    return null;
+  }
+
+  string(): string {
+    const quote = this.s[this.i];
+    this.i = this.i + 1;
+    let out = "";
+    while (this.i < this.s.length) {
+      const ch = this.s[this.i];
+      if (ch == quote) {
+        this.i = this.i + 1;
+        return out;
+      }
+      if (ch == "\\") {
+        this.i = this.i + 1;
+        const esc = this.s[this.i];
+        this.i = this.i + 1;
+        if (esc == "n") { out = out + "\n"; continue; }
+        if (esc == "t") { out = out + "\t"; continue; }
+        if (esc == "r") { out = out + "\r"; continue; }
+        if (esc == "b") { out = out + "\b"; continue; }
+        if (esc == "f") { out = out + "\u000c"; continue; }
+        if (esc == "/") { out = out + "/"; continue; }
+        if (esc == "\\") { out = out + "\\"; continue; }
+        if (esc == "\"") { out = out + "\""; continue; }
+        if (esc == "u") {
+          const hex = this.s.slice(this.i, this.i + 4);
+          this.i = this.i + 4;
+          out = out + String.fromCharCode(parseInt(hex, 16));
+          continue;
+        }
+        this.error("Bad escaped character in JSON");
+      }
+      out = out + ch;
+      this.i = this.i + 1;
+    }
+    this.error("Unterminated string in JSON");
+    return out;
+  }
+
+  number(): number {
+    let start = this.i;
+    if (this.s[this.i] == "-") {
+      this.i = this.i + 1;
+    }
+    while (this.i < this.s.length) {
+      const ch = this.s[this.i];
+      if ((ch >= "0" && ch <= "9") || ch == "." || ch == "e" || ch == "E" || ch == "+" || ch == "-") {
+        this.i = this.i + 1;
+        continue;
+      }
+      break;
+    }
+    const raw = this.s.slice(start, this.i);
+    const n = Number(raw);
+    if (n != n) {
+      this.error("Unexpected token in JSON");
+    }
+    return n;
+  }
+
+  array(): any {
+    this.i = this.i + 1;
+    const arr = new_array(this.rt.heap);
+    this.ws();
+    if (this.i < this.s.length && this.s[this.i] == "]") {
+      this.i = this.i + 1;
+      return arr;
+    }
+    while (true) {
+      arr.items.push(this.value());
+      this.ws();
+      if (this.i >= this.s.length) {
+        this.error("Unexpected end of JSON input");
+      }
+      const ch = this.s[this.i];
+      this.i = this.i + 1;
+      if (ch == "]") {
+        return arr;
+      }
+      if (ch != ",") {
+        this.error("Expected ',' or ']' in JSON");
+      }
+    }
+  }
+
+  object(): any {
+    this.i = this.i + 1;
+    const obj = new_object(this.rt.heap);
+    this.ws();
+    if (this.i < this.s.length && this.s[this.i] == "}") {
+      this.i = this.i + 1;
+      return obj;
+    }
+    while (true) {
+      this.ws();
+      if (this.i >= this.s.length) {
+        this.error("Unexpected end of JSON input");
+      }
+      const key = this.string();
+      this.ws();
+      if (this.i >= this.s.length || this.s[this.i] != ":") {
+        this.error("Expected ':' in JSON");
+      }
+      this.i = this.i + 1;
+      obj.props.set(key, this.value());
+      this.ws();
+      if (this.i >= this.s.length) {
+        this.error("Unexpected end of JSON input");
+      }
+      const ch = this.s[this.i];
+      this.i = this.i + 1;
+      if (ch == "}") {
+        return obj;
+      }
+      if (ch != ",") {
+        this.error("Expected ',' or '}' in JSON");
+      }
+    }
+  }
+}
+
+export fn json_parse(rt: any, text: string): any {
+  const p = new JsonParser();
+  p.s = text;
+  p.rt = rt;
+  p.i = 0;
+  const v = p.value();
+  p.ws();
+  if (p.i < p.s.length) {
+    fail(rt, "SyntaxError", "Unexpected non-whitespace character after JSON");
+  }
+  return v;
+}
+
+// ---- parseInt / parseFloat ------------------------------------------------------------------
+
+export fn parse_int(text: string, radix: number): number {
+  let s = trim_space(text);
+  let sign = 1;
+  if (s.length > 0 && (s[0] == "-" || s[0] == "+")) {
+    if (s[0] == "-") {
+      sign = -1;
+    }
+    s = s.slice(1);
+  }
+  let base = radix;
+  let digits = s;
+  if ((radix == 0 || radix == 16) && s.length > 2 && (s.slice(0, 2) == "0x" || s.slice(0, 2) == "0X")) {
+    base = 16;
+    digits = s.slice(2);
+  }
+  if (base == 0) {
+    base = 10;
+  }
+  if (base < 2 || base > 36) {
+    return 0 / 0;
+  }
+  let out = 0;
+  let seen = 0;
+  let i = 0;
+  while (i < digits.length) {
+    const ch = digits[i];
+    let d = -1;
+    if (ch >= "0" && ch <= "9") {
+      d = ch.codePointAt(0) - 48;
+    } else if (ch >= "a" && ch <= "z") {
+      d = ch.codePointAt(0) - 87;
+    } else if (ch >= "A" && ch <= "Z") {
+      d = ch.codePointAt(0) - 55;
+    }
+    if (d < 0 || d >= base) {
+      break;
+    }
+    out = out * base + d;
+    seen = seen + 1;
+    i = i + 1;
+  }
+  if (seen == 0) {
+    return 0 / 0;
+  }
+  return sign * out;
+}
+
+export fn parse_float(text: string): number {
+  const s = trim_space(text);
+  let i = 0;
+  let sign = 1;
+  if (i < s.length && (s[i] == "-" || s[i] == "+")) {
+    if (s[i] == "-") {
+      sign = -1;
+    }
+    i = i + 1;
+  }
+  if (s.slice(i, i + 8) == "Infinity") {
+    return sign * (1 / 0);
+  }
+  let out = "";
+  while (i < s.length) {
+    const ch = s[i];
+    if ((ch >= "0" && ch <= "9") || ch == "." || ch == "e" || ch == "E" || ch == "+" || ch == "-") {
+      out = out + ch;
+      i = i + 1;
+      continue;
+    }
+    break;
+  }
+  if (out.length == 0) {
+    return 0 / 0;
+  }
+  const n = Number(out);
+  return sign * n;
+}
+
+// ---- array helpers --------------------------------------------------------------------------
+
+fn as_array(rt: any, v: any, method: string): HObj {
+  if (!(v is HObj)) {
+    fail(rt, "TypeError", "Array.prototype." + method + " called on a non-array value");
+  }
+  const o = v as HObj;
+  if (o.brand != "array") {
+    fail(rt, "TypeError", "Array.prototype." + method + " called on a non-array value");
+  }
+  return o;
+}
+
+fn norm_index(n: number, len: number): number {
+  let i = n;
+  if (i < 0) {
+    i = len + i;
+  }
+  if (i < 0) {
+    i = 0;
+  }
+  if (i > len) {
+    return len;
+  }
+  return i;
+}
+
+fn arg(args: any[], i: number): any {
+  if (i < args.length) {
+    return args[i];
+  }
+  return undefined;
+}
+
+fn sort_with(rt: any, arr: HObj, cmp: any): void {
+  // A stable insertion sort over the elements, comparing through the program's own comparator.
+  const items = arr.items;
+  let i = 1;
+  while (i < items.length) {
+    const value = items[i];
+    let j = i - 1;
+    while (j >= 0) {
+      const other = items[j];
+      let order = 0;
+      if (is_callable(cmp)) {
+        const r = rt.invoke(rt, cmp, undefined, [other, value]);
+        order = to_number(rt.heap, r);
+      } else {
+        const x = to_string(rt.heap, other);
+        const y = to_string(rt.heap, value);
+        if (x < y) {
+          order = -1;
+        } else if (x > y) {
+          order = 1;
+        }
+      }
+      if (order <= 0) {
+        break;
+      }
+      items[j + 1] = other;
+      j = j - 1;
+    }
+    items[j + 1] = value;
+    i = i + 1;
+  }
+}
+
+fn flat_into(rt: any, arr: HObj, depth: number): HObj {
+  const out = new_array(rt.heap);
+  let i = 0;
+  while (i < arr.items.length) {
+    const el = arr.items[i];
+    if (depth > 0 && el is HObj && (el as HObj).brand == "array") {
+      const inner = flat_into(rt, el as HObj, depth - 1);
+      let j = 0;
+      while (j < inner.items.length) {
+        out.items.push(inner.items[j]);
+        j = j + 1;
+      }
+    } else {
+      out.items.push(el);
+    }
+    i = i + 1;
+  }
+  return out;
+}
+
+// ---- native dispatch ------------------------------------------------------------------------
+
+export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
+  const name = callee.name;
+  if (name.length > 5 && name.slice(0, 5) == "host:") {
+    return rt.host_call(rt, name.slice(5), args);
+  }
+  if (name == "Math.abs" || name == "Math.floor" || name == "Math.ceil" || name == "Math.round"
+    || name == "Math.trunc" || name == "Math.sign" || name == "Math.sqrt" || name == "Math.cbrt"
+    || name == "Math.exp" || name == "Math.log" || name == "Math.log2" || name == "Math.log10"
+    || name == "Math.sin" || name == "Math.cos" || name == "Math.tan" || name == "Math.asin"
+    || name == "Math.acos" || name == "Math.atan") {
+    const x = to_number(rt.heap, arg(args, 0));
+    if (name == "Math.abs") { return Math.abs(x); }
+    if (name == "Math.floor") { return Math.floor(x); }
+    if (name == "Math.ceil") { return Math.ceil(x); }
+    if (name == "Math.trunc") { if (x < 0) { return Math.ceil(x); } return Math.floor(x); }
+    if (name == "Math.sqrt") { return Math.sqrt(x); }
+    if (name == "Math.cbrt") { const r = Math.pow(Math.abs(x), 1 / 3); if (x < 0) { return -r; } return r; }
+    if (name == "Math.exp") { return Math.exp(x); }
+    if (name == "Math.log") { return Math.log(x); }
+    if (name == "Math.log2") { return Math.log(x) / Math.log(2); }
+    if (name == "Math.log10") { return Math.log(x) / Math.log(10); }
+    if (name == "Math.sin") { return Math.sin(x); }
+    if (name == "Math.cos") { return Math.cos(x); }
+    if (name == "Math.tan") { return Math.tan(x); }
+    if (name == "Math.asin") { return Math.asin(x); }
+    if (name == "Math.acos") { return Math.acos(x); }
+    if (name == "Math.atan") { return Math.atan(x); }
+    if (name == "Math.sign") {
+      if (x != x) { return 0 / 0; }
+      if (x > 0) { return 1; }
+      if (x < 0) { return -1; }
+      return x;
+    }
+    // Math.round is half-up, which is not what Tandem's rounding does for negatives.
+    if (x < 0 && x >= -0.5) {
+      return -0.0;
+    }
+    return Math.floor(x + 0.5);
+  }
+  if (name == "Math.pow") {
+    return Math.pow(to_number(rt.heap, arg(args, 0)), to_number(rt.heap, arg(args, 1)));
+  }
+  if (name == "Math.max" || name == "Math.min") {
+    let best = name == "Math.max" ? -(1 / 0) : 1 / 0;
+    let i = 0;
+    while (i < args.length) {
+      const x = to_number(rt.heap, args[i]);
+      if (x != x) {
+        return 0 / 0;
+      }
+      if (name == "Math.max") {
+        if (x > best) { best = x; }
+      } else {
+        if (x < best) { best = x; }
+      }
+      i = i + 1;
+    }
+    return best;
+  }
+  if (name == "Math.hypot") {
+    let sum = 0;
+    let i = 0;
+    while (i < args.length) {
+      const x = to_number(rt.heap, args[i]);
+      sum = sum + x * x;
+      i = i + 1;
+    }
+    return Math.sqrt(sum);
+  }
+  if (name == "Math.imul") {
+    return to_int32(to_int32(to_number(rt.heap, arg(args, 0))) * to_int32(to_number(rt.heap, arg(args, 1))));
+  }
+  if (name == "Math.clz32") {
+    const x = to_uint32(to_number(rt.heap, arg(args, 0)));
+    if (x == 0) {
+      return 32;
+    }
+    let n = 0;
+    let v = x;
+    while (v < 2147483648) {
+      v = v * 2;
+      n = n + 1;
+    }
+    return n;
+  }
+  if (name == "Math.fround") {
+    return to_number(rt.heap, arg(args, 0));
+  }
+  if (name == "Math.atan2") {
+    return Math.atan2(to_number(rt.heap, arg(args, 0)), to_number(rt.heap, arg(args, 1)));
+  }
+
+  if (name == "JSON.stringify") {
+    return json_stringify(rt, arg(args, 0));
+  }
+  if (name == "JSON.parse") {
+    return json_parse(rt, to_string(rt.heap, arg(args, 0)));
+  }
+
+  if (name == "console.log" || name == "console.error" || name == "console.warn" || name == "console.info") {
+    let line = "";
+    let i = 0;
+    while (i < args.length) {
+      if (i > 0) {
+        line = line + " ";
+      }
+      line = line + to_string(rt.heap, args[i]);
+      i = i + 1;
+    }
+    rt.logs.push(line);
+    return undefined;
+  }
+
+  if (name == "parseInt") {
+    const radix = args.length > 1 ? to_number(rt.heap, arg(args, 1)) : 0;
+    return parse_int(to_string(rt.heap, arg(args, 0)), radix);
+  }
+  if (name == "parseFloat") {
+    return parse_float(to_string(rt.heap, arg(args, 0)));
+  }
+  if (name == "isNaN") {
+    const x = to_number(rt.heap, arg(args, 0));
+    return x != x;
+  }
+  if (name == "isFinite") {
+    const x = to_number(rt.heap, arg(args, 0));
+    if (x != x) { return false; }
+    return Math.abs(x) != (1 / 0);
+  }
+
+  if (name == "Number.isInteger") {
+    const x = to_number(rt.heap, arg(args, 0));
+    if (!is_num(arg(args, 0))) { return false; }
+    if (x != x || Math.abs(x) == (1 / 0)) { return false; }
+    return Math.floor(x) == x;
+  }
+  if (name == "Number.isSafeInteger") {
+    if (!is_num(arg(args, 0))) { return false; }
+    const x = to_number(rt.heap, arg(args, 0));
+    if (Math.floor(x) != x) { return false; }
+    return Math.abs(x) <= 9007199254740991;
+  }
+  if (name == "Number.isNaN") {
+    if (!is_num(arg(args, 0))) { return false; }
+    const x = to_number(rt.heap, arg(args, 0));
+    return x != x;
+  }
+  if (name == "Number.isFinite") {
+    if (!is_num(arg(args, 0))) { return false; }
+    const x = to_number(rt.heap, arg(args, 0));
+    if (x != x) { return false; }
+    return Math.abs(x) != (1 / 0);
+  }
+  if (name == "Number") {
+    if (args.length == 0) {
+      return 0;
+    }
+    return to_number(rt.heap, args[0]);
+  }
+  if (name == "String") {
+    if (args.length == 0) {
+      return "";
+    }
+    return to_string(rt.heap, args[0]);
+  }
+  if (name == "Boolean") {
+    if (args.length == 0) {
+      return false;
+    }
+    return truthy(args[0]);
+  }
+  if (name == "String.fromCharCode") {
+    let out = "";
+    let i = 0;
+    while (i < args.length) {
+      out = out + String.fromCharCode(to_uint32(to_number(rt.heap, args[i])) % 65536);
+      i = i + 1;
+    }
+    return out;
+  }
+  if (name == "String.fromCodePoint") {
+    let out = "";
+    let i = 0;
+    while (i < args.length) {
+      const cp = to_number(rt.heap, args[i]);
+      if (cp < 0 || cp > 0x10ffff) {
+        fail(rt, "RangeError", "Invalid code point " + to_string(rt.heap, args[i]));
+      }
+      out = out + String.fromCodePoint(cp);
+      i = i + 1;
+    }
+    return out;
+  }
+  if (name == "Object") {
+    if (args.length == 0 || is_nullish(args[0])) {
+      return new_object(rt.heap);
+    }
+    return args[0];
+  }
+  if (name == "Array") {
+    if (args.length == 1 && is_num(args[0])) {
+      const n = to_number(rt.heap, args[0]);
+      if (n < 0 || Math.floor(n) != n) {
+        fail(rt, "RangeError", "Invalid array length");
+      }
+      const arr = new_array(rt.heap);
+      let i = 0;
+      while (i < n) {
+        arr.items.push(undefined);
+        i = i + 1;
+      }
+      return arr;
+    }
+    const arr = new_array(rt.heap);
+    let j = 0;
+    while (j < args.length) {
+      arr.items.push(args[j]);
+      j = j + 1;
+    }
+    return arr;
+  }
+  if (name == "Array.isArray") {
+    if (!(arg(args, 0) is HObj)) {
+      return false;
+    }
+    return (arg(args, 0) as HObj).brand == "array";
+  }
+  if (name == "Array.of") {
+    const arr = new_array(rt.heap);
+    let i = 0;
+    while (i < args.length) {
+      arr.items.push(args[i]);
+      i = i + 1;
+    }
+    return arr;
+  }
+  if (name == "Array.from") {
+    const src = arg(args, 0);
+    const map = arg(args, 1);
+    const out = new_array(rt.heap);
+    if (src is HObj) {
+      const o = src as HObj;
+      if (o.brand == "array" || o.brand == "iter") {
+        let i = 0;
+        while (i < o.items.length) {
+          out.items.push(o.items[i]);
+          i = i + 1;
+        }
+      }
+    } else if (is_str(src)) {
+      const s = src;
+      let i = 0;
+      while (i < s.length) {
+        out.items.push(s[i]);
+        i = i + 1;
+      }
+    }
+    if (is_callable(map)) {
+      let i = 0;
+      while (i < out.items.length) {
+        out.items[i] = rt.invoke(rt, map, undefined, [out.items[i], i]);
+        i = i + 1;
+      }
+    }
+    return out;
+  }
+
+  if (name == "Error" || name == "TypeError" || name == "RangeError" || name == "SyntaxError"
+    || name == "ReferenceError" || name == "InternalError") {
+    const message = args.length > 0 && args[0] !== undefined ? to_string(rt.heap, args[0]) : "";
+    return make_error(rt.heap, name, message);
+  }
+
+  if (name == "Object.keys" || name == "Object.values" || name == "Object.entries"
+    || name == "Object.getOwnPropertyNames") {
+    const src = arg(args, 0);
+    const out = new_array(rt.heap);
+    if (src is HObj) {
+      const o = src as HObj;
+      if (o.brand == "array") {
+        let i = 0;
+        while (i < o.items.length) {
+          if (name == "Object.keys" || name == "Object.getOwnPropertyNames") {
+            out.items.push(String(i));
+          } else if (name == "Object.values") {
+            out.items.push(o.items[i]);
+          } else {
+            const pair = new_array(rt.heap);
+            pair.items.push(String(i));
+            pair.items.push(o.items[i]);
+            out.items.push(pair);
+          }
+          i = i + 1;
+        }
+        for (const k of o.props.keys()) {
+          if (name == "Object.keys" || name == "Object.getOwnPropertyNames") {
+            out.items.push(k);
+          } else if (name == "Object.values") {
+            out.items.push(o.props.get(k));
+          } else {
+            const pair = new_array(rt.heap);
+            pair.items.push(k);
+            pair.items.push(o.props.get(k));
+            out.items.push(pair);
+          }
+        }
+        return out;
+      }
+      for (const k of o.props.keys()) {
+        if (name == "Object.keys" || name == "Object.getOwnPropertyNames") {
+          out.items.push(k);
+        } else if (name == "Object.values") {
+          out.items.push(o.props.get(k));
+        } else {
+          const pair = new_array(rt.heap);
+          pair.items.push(k);
+          pair.items.push(o.props.get(k));
+          out.items.push(pair);
+        }
+      }
+      return out;
+    }
+    if (is_str(src)) {
+      const s = src;
+      let i = 0;
+      while (i < s.length) {
+        out.items.push(String(i));
+        i = i + 1;
+      }
+    }
+    return out;
+  }
+  if (name == "Object.assign") {
+    const target = arg(args, 0);
+    let i = 1;
+    while (i < args.length) {
+      const src = args[i];
+      if (src is HObj) {
+        const o = src as HObj;
+        if (o.brand == "array") {
+          let j = 0;
+          while (j < o.items.length) {
+            if (target is HObj) {
+              (target as HObj).props.set(String(j), o.items[j]);
+            }
+            j = j + 1;
+          }
+        }
+        for (const k of o.props.keys()) {
+          if (target is HObj) {
+            (target as HObj).props.set(k, o.props.get(k));
+          }
+        }
+      }
+      i = i + 1;
+    }
+    return target;
+  }
+  if (name == "Object.create") {
+    const obj = new_object(rt.heap);
+    obj.proto = arg(args, 0);
+    return obj;
+  }
+  if (name == "Object.getPrototypeOf") {
+    const src = arg(args, 0);
+    if (src is HObj) {
+      const p = (src as HObj).proto;
+      if (p == null) {
+        return null;
+      }
+      return p;
+    }
+    return null;
+  }
+  if (name == "Object.setPrototypeOf") {
+    const src = arg(args, 0);
+    if (src is HObj) {
+      (src as HObj).proto = arg(args, 1);
+    }
+    return src;
+  }
+  if (name == "Object.freeze" || name == "Object.seal" || name == "Object.preventExtensions") {
+    return arg(args, 0);
+  }
+  if (name == "Object.isFrozen" || name == "Object.isSealed") {
+    const src = arg(args, 0);
+    if (src is HObj) {
+      return false;
+    }
+    return true;
+  }
+  if (name == "Object.isExtensible") {
+    return true;
+  }
+  if (name == "Object.is") {
+    return same_value(arg(args, 0), arg(args, 1));
+  }
+  if (name == "Object.hasOwn") {
+    const src = arg(args, 0);
+    const key = to_string(rt.heap, arg(args, 1));
+    if (src is HObj) {
+      const o = src as HObj;
+      if (o.brand == "array" && is_index_key(key)) {
+        return Number(key) < o.items.length;
+      }
+      return o.props.has(key);
+    }
+    return false;
+  }
+  if (name == "Object.defineProperty") {
+    const src = arg(args, 0);
+    const key = to_string(rt.heap, arg(args, 1));
+    const desc = arg(args, 2);
+    if (src is HObj && desc is HObj) {
+      const d = desc as HObj;
+      if (d.props.has("value")) {
+        (src as HObj).props.set(key, d.props.get("value"));
+      }
+    }
+    return src;
+  }
+  if (name == "Object.defineProperties") {
+    const src = arg(args, 0);
+    const descs = arg(args, 1);
+    if (src is HObj && descs is HObj) {
+      for (const k of (descs as HObj).props.keys()) {
+        const d = (descs as HObj).props.get(k);
+        if (d is HObj && (d as HObj).props.has("value")) {
+          (src as HObj).props.set(k, (d as HObj).props.get("value"));
+        }
+      }
+    }
+    return src;
+  }
+  if (name == "Object.getOwnPropertyDescriptor") {
+    const src = arg(args, 0);
+    const key = to_string(rt.heap, arg(args, 1));
+    if (src is HObj) {
+      const o = src as HObj;
+      if (o.props.has(key)) {
+        const d = new_object(rt.heap);
+        d.props.set("value", o.props.get(key));
+        d.props.set("writable", true);
+        d.props.set("enumerable", true);
+        d.props.set("configurable", true);
+        return d;
+      }
+    }
+    return undefined;
+  }
+  if (name == "Object.fromEntries") {
+    const src = arg(args, 0);
+    const out = new_object(rt.heap);
+    if (src is HObj) {
+      const o = src as HObj;
+      let i = 0;
+      while (i < o.items.length) {
+        const pair = o.items[i];
+        if (pair is HObj) {
+          const p = pair as HObj;
+          out.props.set(to_string(rt.heap, p.items[0]), p.items[1]);
+        }
+        i = i + 1;
+      }
+    }
+    return out;
+  }
+  if (name == "Object.groupBy") {
+    const src = arg(args, 0);
+    const cb = arg(args, 1);
+    const out = new_object(rt.heap);
+    if (src is HObj) {
+      const o = src as HObj;
+      let i = 0;
+      while (i < o.items.length) {
+        const key = to_string(rt.heap, rt.invoke(rt, cb, undefined, [o.items[i], i]));
+        if (!out.props.has(key)) {
+          out.props.set(key, new_array(rt.heap));
+        }
+        (out.props.get(key) as HObj).items.push(o.items[i]);
+        i = i + 1;
+      }
+    }
+    return out;
+  }
+
+  // ---- Array.prototype ----
+  if (name == "Array.prototype.push") {
+    const arr = as_array(rt, thisVal, "push");
+    let i = 0;
+    while (i < args.length) {
+      arr.items.push(args[i]);
+      i = i + 1;
+    }
+    return arr.items.length;
+  }
+  if (name == "Array.prototype.pop") {
+    const arr = as_array(rt, thisVal, "pop");
+    if (arr.items.length == 0) {
+      return undefined;
+    }
+    return arr.items.pop();
+  }
+  if (name == "Array.prototype.shift") {
+    const arr = as_array(rt, thisVal, "shift");
+    if (arr.items.length == 0) {
+      return undefined;
+    }
+    const first = arr.items[0];
+    const out: any[] = [];
+    let i = 1;
+    while (i < arr.items.length) {
+      out.push(arr.items[i]);
+      i = i + 1;
+    }
+    arr.items = out;
+    return first;
+  }
+  if (name == "Array.prototype.unshift") {
+    const arr = as_array(rt, thisVal, "unshift");
+    const out: any[] = [];
+    let i = 0;
+    while (i < args.length) {
+      out.push(args[i]);
+      i = i + 1;
+    }
+    i = 0;
+    while (i < arr.items.length) {
+      out.push(arr.items[i]);
+      i = i + 1;
+    }
+    arr.items = out;
+    return arr.items.length;
+  }
+  if (name == "Array.prototype.slice") {
+    const arr = as_array(rt, thisVal, "slice");
+    const len = arr.items.length;
+    const start = args.length > 0 ? norm_index(to_number(rt.heap, args[0]), len) : 0;
+    const end = args.length > 1 && args[1] !== undefined ? norm_index(to_number(rt.heap, args[1]), len) : len;
+    const out = new_array(rt.heap);
+    let i = start;
+    while (i < end) {
+      out.items.push(arr.items[i]);
+      i = i + 1;
+    }
+    return out;
+  }
+  if (name == "Array.prototype.splice") {
+    const arr = as_array(rt, thisVal, "splice");
+    const len = arr.items.length;
+    const start = args.length > 0 ? norm_index(to_number(rt.heap, args[0]), len) : 0;
+    let count = len - start;
+    if (args.length > 1) {
+      count = to_number(rt.heap, args[1]);
+      if (count < 0) {
+        count = 0;
+      }
+      if (count > len - start) {
+        count = len - start;
+      }
+    }
+    const removed = new_array(rt.heap);
+    let i = 0;
+    while (i < count) {
+      removed.items.push(arr.items[start + i]);
+      i = i + 1;
+    }
+    const out: any[] = [];
+    i = 0;
+    while (i < start) {
+      out.push(arr.items[i]);
+      i = i + 1;
+    }
+    i = 2;
+    while (i < args.length) {
+      out.push(args[i]);
+      i = i + 1;
+    }
+    i = start + count;
+    while (i < len) {
+      out.push(arr.items[i]);
+      i = i + 1;
+    }
+    arr.items = out;
+    return removed;
+  }
+  if (name == "Array.prototype.concat") {
+    const arr = as_array(rt, thisVal, "concat");
+    const out = new_array(rt.heap);
+    let i = 0;
+    while (i < arr.items.length) {
+      out.items.push(arr.items[i]);
+      i = i + 1;
+    }
+    i = 0;
+    while (i < args.length) {
+      const el = args[i];
+      if (el is HObj && (el as HObj).brand == "array") {
+        const other = el as HObj;
+        let j = 0;
+        while (j < other.items.length) {
+          out.items.push(other.items[j]);
+          j = j + 1;
+        }
+      } else {
+        out.items.push(el);
+      }
+      i = i + 1;
+    }
+    return out;
+  }
+  if (name == "Array.prototype.join") {
+    const arr = as_array(rt, thisVal, "join");
+    const sep = args.length > 0 && args[0] !== undefined ? to_string(rt.heap, args[0]) : ",";
+    let out = "";
+    let i = 0;
+    while (i < arr.items.length) {
+      if (i > 0) {
+        out = out + sep;
+      }
+      const el = arr.items[i];
+      if (!is_nullish(el)) {
+        out = out + to_string(rt.heap, el);
+      }
+      i = i + 1;
+    }
+    return out;
+  }
+  if (name == "Array.prototype.toString") {
+    const arr = as_array(rt, thisVal, "toString");
+    let out = "";
+    let i = 0;
+    while (i < arr.items.length) {
+      if (i > 0) {
+        out = out + ",";
+      }
+      const el = arr.items[i];
+      if (!is_nullish(el)) {
+        out = out + to_string(rt.heap, el);
+      }
+      i = i + 1;
+    }
+    return out;
+  }
+  if (name == "Array.prototype.reverse") {
+    const arr = as_array(rt, thisVal, "reverse");
+    const out: any[] = [];
+    let i = arr.items.length - 1;
+    while (i >= 0) {
+      out.push(arr.items[i]);
+      i = i - 1;
+    }
+    arr.items = out;
+    return arr;
+  }
+  if (name == "Array.prototype.indexOf" || name == "Array.prototype.lastIndexOf"
+    || name == "Array.prototype.includes") {
+    const arr = as_array(rt, thisVal, "indexOf");
+    const needle = arg(args, 0);
+    if (name == "Array.prototype.lastIndexOf") {
+      let i = arr.items.length - 1;
+      while (i >= 0) {
+        if (strict_eq(arr.items[i], needle)) {
+          return i;
+        }
+        i = i - 1;
+      }
+      return -1;
+    }
+    let i = 0;
+    while (i < arr.items.length) {
+      if (name == "Array.prototype.includes") {
+        if (same_value_zero(arr.items[i], needle)) {
+          return true;
+        }
+      } else if (strict_eq(arr.items[i], needle)) {
+        return i;
+      }
+      i = i + 1;
+    }
+    if (name == "Array.prototype.includes") {
+      return false;
+    }
+    return -1;
+  }
+  if (name == "Array.prototype.at") {
+    const arr = as_array(rt, thisVal, "at");
+    const len = arr.items.length;
+    const i = norm_index(to_number(rt.heap, arg(args, 0)), len);
+    if (i >= len) {
+      return undefined;
+    }
+    return arr.items[i];
+  }
+  if (name == "Array.prototype.map") {
+    const arr = as_array(rt, thisVal, "map");
+    const cb = arg(args, 0);
+    const out = new_array(rt.heap);
+    let i = 0;
+    while (i < arr.items.length) {
+      out.items.push(rt.invoke(rt, cb, arg(args, 1), [arr.items[i], i, arr]));
+      i = i + 1;
+    }
+    return out;
+  }
+  if (name == "Array.prototype.filter") {
+    const arr = as_array(rt, thisVal, "filter");
+    const cb = arg(args, 0);
+    const out = new_array(rt.heap);
+    let i = 0;
+    while (i < arr.items.length) {
+      if (truthy(rt.invoke(rt, cb, arg(args, 1), [arr.items[i], i, arr]))) {
+        out.items.push(arr.items[i]);
+      }
+      i = i + 1;
+    }
+    return out;
+  }
+  if (name == "Array.prototype.forEach") {
+    const arr = as_array(rt, thisVal, "forEach");
+    const cb = arg(args, 0);
+    let i = 0;
+    while (i < arr.items.length) {
+      rt.invoke(rt, cb, arg(args, 1), [arr.items[i], i, arr]);
+      i = i + 1;
+    }
+    return undefined;
+  }
+  if (name == "Array.prototype.some" || name == "Array.prototype.every") {
+    const arr = as_array(rt, thisVal, "some");
+    const cb = arg(args, 0);
+    let i = 0;
+    while (i < arr.items.length) {
+      const r = truthy(rt.invoke(rt, cb, arg(args, 1), [arr.items[i], i, arr]));
+      if (name == "Array.prototype.some" && r) {
+        return true;
+      }
+      if (name == "Array.prototype.every" && !r) {
+        return false;
+      }
+      i = i + 1;
+    }
+    return name == "Array.prototype.every";
+  }
+  if (name == "Array.prototype.find" || name == "Array.prototype.findIndex"
+    || name == "Array.prototype.findLast" || name == "Array.prototype.findLastIndex") {
+    const arr = as_array(rt, thisVal, "find");
+    const cb = arg(args, 0);
+    const backwards = name == "Array.prototype.findLast" || name == "Array.prototype.findLastIndex";
+    let i = backwards ? arr.items.length - 1 : 0;
+    while (backwards ? i >= 0 : i < arr.items.length) {
+      if (truthy(rt.invoke(rt, cb, arg(args, 1), [arr.items[i], i, arr]))) {
+        if (name == "Array.prototype.find" || name == "Array.prototype.findLast") {
+          return arr.items[i];
+        }
+        return i;
+      }
+      i = backwards ? i - 1 : i + 1;
+    }
+    if (name == "Array.prototype.findIndex" || name == "Array.prototype.findLastIndex") {
+      return -1;
+    }
+    return undefined;
+  }
+  if (name == "Array.prototype.reduce" || name == "Array.prototype.reduceRight") {
+    const arr = as_array(rt, thisVal, "reduce");
+    const cb = arg(args, 0);
+    const backwards = name == "Array.prototype.reduceRight";
+    let i = backwards ? arr.items.length - 1 : 0;
+    let acc: any = undefined;
+    if (args.length > 1) {
+      acc = args[1];
+    } else {
+      if (arr.items.length == 0) {
+        fail(rt, "TypeError", "Reduce of empty array with no initial value");
+      }
+      acc = arr.items[i];
+      i = backwards ? i - 1 : i + 1;
+    }
+    while (backwards ? i >= 0 : i < arr.items.length) {
+      acc = rt.invoke(rt, cb, undefined, [acc, arr.items[i], i, arr]);
+      i = backwards ? i - 1 : i + 1;
+    }
+    return acc;
+  }
+  if (name == "Array.prototype.sort") {
+    const arr = as_array(rt, thisVal, "sort");
+    const cmp = arg(args, 0);
+    if (!is_callable(cmp)) {
+      const items = arr.items;
+      let i = 1;
+      while (i < items.length) {
+        const value = items[i];
+        let j = i - 1;
+        while (j >= 0) {
+          const x = to_string(rt.heap, items[j]);
+          const y = to_string(rt.heap, value);
+          if (x <= y) {
+            break;
+          }
+          items[j + 1] = items[j];
+          j = j - 1;
+        }
+        items[j + 1] = value;
+        i = i + 1;
+      }
+      return arr;
+    }
+    sort_with(rt, arr, cmp);
+    return arr;
+  }
+  if (name == "Array.prototype.fill") {
+    const arr = as_array(rt, thisVal, "fill");
+    const value = arg(args, 0);
+    const len = arr.items.length;
+    const start = args.length > 1 ? norm_index(to_number(rt.heap, args[1]), len) : 0;
+    const end = args.length > 2 && args[2] !== undefined ? norm_index(to_number(rt.heap, args[2]), len) : len;
+    let i = start;
+    while (i < end) {
+      arr.items[i] = value;
+      i = i + 1;
+    }
+    return arr;
+  }
+  if (name == "Array.prototype.flat") {
+    const arr = as_array(rt, thisVal, "flat");
+    let depth = 1;
+    if (args.length > 0 && args[0] !== undefined) {
+      depth = to_number(rt.heap, args[0]);
+    }
+    return flat_into(rt, arr, depth);
+  }
+  if (name == "Array.prototype.flatMap") {
+    const arr = as_array(rt, thisVal, "flatMap");
+    const cb = arg(args, 0);
+    const out = new_array(rt.heap);
+    let i = 0;
+    while (i < arr.items.length) {
+      const r = rt.invoke(rt, cb, arg(args, 1), [arr.items[i], i, arr]);
+      if (r is HObj && (r as HObj).brand == "array") {
+        const inner = r as HObj;
+        let j = 0;
+        while (j < inner.items.length) {
+          out.items.push(inner.items[j]);
+          j = j + 1;
+        }
+      } else {
+        out.items.push(r);
+      }
+      i = i + 1;
+    }
+    return out;
+  }
+  if (name == "Array.prototype.keys" || name == "Array.prototype.values"
+    || name == "Array.prototype.entries" || name == "Array.prototype.copyWithin") {
+    const arr = as_array(rt, thisVal, "keys");
+    const out = new_array(rt.heap);
+    let i = 0;
+    while (i < arr.items.length) {
+      if (name == "Array.prototype.keys") {
+        out.items.push(i);
+      } else if (name == "Array.prototype.values") {
+        out.items.push(arr.items[i]);
+      } else if (name == "Array.prototype.entries") {
+        const pair = new_array(rt.heap);
+        pair.items.push(i);
+        pair.items.push(arr.items[i]);
+        out.items.push(pair);
+      }
+      i = i + 1;
+    }
+    return out;
+  }
+
+  // ---- String.prototype ----
+  const s = is_str(thisVal) ? thisVal : to_string(rt.heap, thisVal);
+  if (name == "String.prototype.toString" || name == "String.prototype.valueOf"
+    || name == "String.prototype.normalize") {
+    return s;
+  }
+  if (name == "String.prototype.charAt") {
+    const i = to_number(rt.heap, arg(args, 0));
+    if (i < 0 || i >= s.length) {
+      return "";
+    }
+    return s[i];
+  }
+  if (name == "String.prototype.at") {
+    const len = s.length;
+    const i = norm_index(to_number(rt.heap, arg(args, 0)), len);
+    if (i >= len) {
+      return undefined;
+    }
+    return s[i];
+  }
+  if (name == "String.prototype.charCodeAt") {
+    const i = to_number(rt.heap, arg(args, 0));
+    if (i < 0 || i >= s.length) {
+      return 0 / 0;
+    }
+    return s.codePointAt(i);
+  }
+  if (name == "String.prototype.codePointAt") {
+    const i = to_number(rt.heap, arg(args, 0));
+    if (i < 0 || i >= s.length) {
+      return undefined;
+    }
+    return s.codePointAt(i);
+  }
+  if (name == "String.prototype.slice" || name == "String.prototype.substring"
+    || name == "String.prototype.substr") {
+    const len = s.length;
+    if (name == "String.prototype.substr") {
+      let start = to_number(rt.heap, arg(args, 0));
+      if (start < 0) {
+        start = len + start;
+      }
+      if (start < 0) {
+        start = 0;
+      }
+      let count = len - start;
+      if (args.length > 1 && args[1] !== undefined) {
+        count = to_number(rt.heap, args[1]);
+      }
+      if (count < 0) {
+        count = 0;
+      }
+      return s.slice(start, start + count);
+    }
+    if (name == "String.prototype.substring") {
+      let start = args.length > 0 ? to_number(rt.heap, args[0]) : 0;
+      let end = args.length > 1 && args[1] !== undefined ? to_number(rt.heap, args[1]) : len;
+      if (start < 0) { start = 0; }
+      if (end < 0) { end = 0; }
+      if (start > len) { start = len; }
+      if (end > len) { end = len; }
+      if (start > end) {
+        const t = start;
+        start = end;
+        end = t;
+      }
+      return s.slice(start, end);
+    }
+    const start = args.length > 0 ? norm_index(to_number(rt.heap, args[0]), len) : 0;
+    const end = args.length > 1 && args[1] !== undefined ? norm_index(to_number(rt.heap, args[1]), len) : len;
+    return s.slice(start, end);
+  }
+  if (name == "String.prototype.indexOf" || name == "String.prototype.lastIndexOf"
+    || name == "String.prototype.includes" || name == "String.prototype.startsWith"
+    || name == "String.prototype.endsWith") {
+    const needle = to_string(rt.heap, arg(args, 0));
+    if (name == "String.prototype.includes") {
+      return s.indexOf(needle) >= 0;
+    }
+    if (name == "String.prototype.startsWith") {
+      const at = args.length > 1 ? to_number(rt.heap, args[1]) : 0;
+      return s.slice(at, at + needle.length) == needle;
+    }
+    if (name == "String.prototype.endsWith") {
+      let at = s.length;
+      if (args.length > 1 && args[1] !== undefined) {
+        at = to_number(rt.heap, args[1]);
+      }
+      return s.slice(at - needle.length, at) == needle;
+    }
+    if (name == "String.prototype.lastIndexOf") {
+      let i = s.length - needle.length;
+      if (args.length > 1 && args[1] !== undefined) {
+        i = to_number(rt.heap, args[1]);
+        if (i > s.length - needle.length) {
+          i = s.length - needle.length;
+        }
+      }
+      while (i >= 0) {
+        if (s.slice(i, i + needle.length) == needle) {
+          return i;
+        }
+        i = i - 1;
+      }
+      return -1;
+    }
+    let from = 0;
+    if (args.length > 1 && args[1] !== undefined) {
+      from = to_number(rt.heap, args[1]);
+    }
+    if (from < 0) {
+      from = 0;
+    }
+    if (from > s.length) {
+      return -1;
+    }
+    const at = s.slice(from).indexOf(needle);
+    if (at < 0) {
+      return -1;
+    }
+    return at + from;
+  }
+  if (name == "String.prototype.split") {
+    const sep = arg(args, 0);
+    const out = new_array(rt.heap);
+    let limit = -1;
+    if (args.length > 1 && args[1] !== undefined) {
+      limit = to_number(rt.heap, args[1]);
+    }
+    if (sep === undefined) {
+      out.items.push(s);
+      return out;
+    }
+    const needle = to_string(rt.heap, sep);
+    if (needle == "") {
+      let i = 0;
+      while (i < s.length && (limit < 0 || out.items.length < limit)) {
+        out.items.push(s[i]);
+        i = i + 1;
+      }
+      return out;
+    }
+    let from = 0;
+    while (limit < 0 || out.items.length < limit) {
+      const at = s.slice(from).indexOf(needle);
+      if (at < 0) {
+        out.items.push(s.slice(from));
+        break;
+      }
+      out.items.push(s.slice(from, from + at));
+      from = from + at + needle.length;
+    }
+    return out;
+  }
+  if (name == "String.prototype.trim" || name == "String.prototype.trimStart"
+    || name == "String.prototype.trimLeft" || name == "String.prototype.trimEnd"
+    || name == "String.prototype.trimRight") {
+    if (name == "String.prototype.trim") {
+      return trim_space(s);
+    }
+    let a = 0;
+    let b = s.length;
+    if (name == "String.prototype.trimStart" || name == "String.prototype.trimLeft") {
+      while (a < b && s[a] == " ") {
+        a = a + 1;
+      }
+      return s.slice(a);
+    }
+    while (b > a && s[b - 1] == " ") {
+      b = b - 1;
+    }
+    return s.slice(0, b);
+  }
+  if (name == "String.prototype.toUpperCase" || name == "String.prototype.toLocaleUpperCase") {
+    return s.toUpperCase();
+  }
+  if (name == "String.prototype.toLowerCase" || name == "String.prototype.toLocaleLowerCase") {
+    return s.toLowerCase();
+  }
+  if (name == "String.prototype.concat") {
+    let out = s;
+    let i = 0;
+    while (i < args.length) {
+      out = out + to_string(rt.heap, args[i]);
+      i = i + 1;
+    }
+    return out;
+  }
+  if (name == "String.prototype.repeat") {
+    const n = to_number(rt.heap, arg(args, 0));
+    if (n < 0 || Math.abs(n) == (1 / 0)) {
+      fail(rt, "RangeError", "Invalid count value: " + String(n));
+    }
+    let out = "";
+    let i = 0;
+    while (i < n) {
+      out = out + s;
+      i = i + 1;
+    }
+    return out;
+  }
+  if (name == "String.prototype.padStart" || name == "String.prototype.padEnd") {
+    const target = to_number(rt.heap, arg(args, 0));
+    let fill = " ";
+    if (args.length > 1 && args[1] !== undefined) {
+      fill = to_string(rt.heap, args[1]);
+    }
+    if (fill == "" || target <= s.length) {
+      return s;
+    }
+    let pad = "";
+    while (pad.length + s.length < target) {
+      pad = pad + fill;
+    }
+    pad = pad.slice(0, target - s.length);
+    if (name == "String.prototype.padStart") {
+      return pad + s;
+    }
+    return s + pad;
+  }
+  if (name == "String.prototype.replace" || name == "String.prototype.replaceAll") {
+    const pattern = to_string(rt.heap, arg(args, 0));
+    const replacement = arg(args, 1);
+    let out = "";
+    let from = 0;
+    let replaced = 0;
+    while (from <= s.length) {
+      const at = s.slice(from).indexOf(pattern);
+      if (at < 0) {
+        break;
+      }
+      const abs = from + at;
+      out = out + s.slice(from, abs);
+      if (is_callable(replacement)) {
+        out = out + to_string(rt.heap, rt.invoke(rt, replacement, undefined, [pattern, abs, s]));
+      } else {
+        out = out + to_string(rt.heap, replacement);
+      }
+      from = abs + pattern.length;
+      replaced = replaced + 1;
+      if (name == "String.prototype.replace") {
+        break;
+      }
+      if (pattern == "") {
+        break;
+      }
+    }
+    out = out + s.slice(from);
+    return out;
+  }
+  if (name == "String.prototype.localeCompare") {
+    const other = to_string(rt.heap, arg(args, 0));
+    if (s < other) {
+      return -1;
+    }
+    if (s > other) {
+      return 1;
+    }
+    return 0;
+  }
+
+  // ---- Number.prototype ----
+  if (name == "Number.prototype.valueOf") {
+    return to_number(rt.heap, thisVal);
+  }
+  if (name == "Number.prototype.toString") {
+    const x = to_number(rt.heap, thisVal);
+    const radix = args.length > 0 && args[0] !== undefined ? to_number(rt.heap, args[0]) : 10;
+    if (radix == 10) {
+      return to_string(rt.heap, x);
+    }
+    if (radix < 2 || radix > 36) {
+      fail(rt, "RangeError", "toString() radix must be between 2 and 36");
+    }
+    if (x != x) {
+      return "NaN";
+    }
+    if (Math.abs(x) == (1 / 0)) {
+      return x > 0 ? "Infinity" : "-Infinity";
+    }
+    let neg = false;
+    let v = x;
+    if (v < 0) {
+      neg = true;
+      v = -v;
+    }
+    const whole = Math.floor(v);
+    let frac = v - whole;
+    let digits = "";
+    let n = whole;
+    const alphabet = "0123456789abcdefghijklmnopqrstuvwxyz";
+    if (n == 0) {
+      digits = "0";
+    }
+    while (n > 0) {
+      const d = n % radix;
+      digits = alphabet[Math.floor(d)] + digits;
+      n = Math.floor(n / radix);
+    }
+    if (frac > 0) {
+      digits = digits + ".";
+      let count = 0;
+      while (frac > 0 && count < 20) {
+        frac = frac * radix;
+        const d = Math.floor(frac);
+        digits = digits + alphabet[d];
+        frac = frac - d;
+        count = count + 1;
+      }
+    }
+    if (neg) {
+      return "-" + digits;
+    }
+    return digits;
+  }
+  if (name == "Number.prototype.toFixed") {
+    const x = to_number(rt.heap, thisVal);
+    const digits = args.length > 0 ? to_number(rt.heap, args[0]) : 0;
+    if (digits < 0 || digits > 100) {
+      fail(rt, "RangeError", "toFixed() digits argument must be between 0 and 100");
+    }
+    return fixed(x, digits);
+  }
+  if (name == "Number.prototype.toExponential" || name == "Number.prototype.toPrecision"
+    || name == "Number.prototype.toLocaleString") {
+    return to_string(rt.heap, to_number(rt.heap, thisVal));
+  }
+  if (name == "Boolean.prototype.toString") {
+    return truthy(thisVal) ? "true" : "false";
+  }
+  if (name == "Error.prototype.toString") {
+    if (thisVal is HObj) {
+      const e = thisVal as HObj;
+      if (e.brand == "error") {
+        return e.ekind + ": " + e.emsg;
+      }
+    }
+    return to_string(rt.heap, thisVal);
+  }
+  if (name == "Function.prototype.call") {
+    const callee2 = thisVal;
+    const args2: any[] = [];
+    let i = 1;
+    while (i < args.length) {
+      args2.push(args[i]);
+      i = i + 1;
+    }
+    return rt.invoke(rt, callee2, arg(args, 0), args2);
+  }
+  if (name == "Function.prototype.apply") {
+    const callee2 = thisVal;
+    const list = arg(args, 1);
+    const args2: any[] = [];
+    if (list is HObj && (list as HObj).brand == "array") {
+      const l = list as HObj;
+      let i = 0;
+      while (i < l.items.length) {
+        args2.push(l.items[i]);
+        i = i + 1;
+      }
+    }
+    return rt.invoke(rt, callee2, arg(args, 0), args2);
+  }
+
+  fail(rt, "TypeError", name + " is not a function");
+  return undefined;
+}
+
+fn fixed(x: number, digits: number): string {
+  if (x != x) {
+    return "NaN";
+  }
+  if (Math.abs(x) == (1 / 0)) {
+    return x > 0 ? "Infinity" : "-Infinity";
+  }
+  if (Math.abs(x) >= 1e21) {
+    return to_string_native(x);
+  }
+  const scale = Math.pow(10, digits);
+  const scaled = Math.round(x * scale + (x < 0 ? -0 : 0));
+  const negative = scaled < 0;
+  let abs = Math.abs(scaled);
+  let whole = Math.floor(abs / scale);
+  let frac = Math.round(abs - whole * scale);
+  let fracText = String(frac);
+  while (fracText.length < digits) {
+    fracText = "0" + fracText;
+  }
+  let out = String(whole);
+  if (digits > 0) {
+    out = out + "." + fracText;
+  }
+  if (negative && (whole != 0 || frac != 0)) {
+    out = "-" + out;
+  }
+  return out;
+}
+
+fn to_string_native(x: number): string {
+  return String(x);
+}
