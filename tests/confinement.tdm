@@ -2,7 +2,7 @@
 // clean ReferenceError naming the name it reached for -- not a file, not a network, not a clock.
 import { make, execute } from "../src/index.tdm";
 
-const names = ["import", "fetch", "require", "process", "Date", "eval", "setTimeout", "WebSocket", "XMLHttpRequest", "globalThis.process"];
+const names = ["fetch", "require", "process", "Date", "eval", "setTimeout", "WebSocket", "XMLHttpRequest", "globalThis.process"];
 const prog = make(new Map());
 let i = 0;
 while (i < names.length) {
@@ -19,6 +19,16 @@ while (i < calls.length) {
   const r = execute(p2, "return " + calls[i] + ";");
   assert(r.get("ok") === false, calls[i] + " must fail");
   assert(r.get("error").get("kind") === "ReferenceError", calls[i] + " fails as a ReferenceError: " + String(r.get("error").get("kind")));
+  i = i + 1;
+}
+// `import` is a reserved word in JavaScript, so it never reaches the runtime as a name to look up:
+// a module form is refused by the parser itself, and no module can be loaded.
+const imports = ["import \"fs\";", "import(\"fs\")", "const m = import; m"];
+i = 0;
+while (i < imports.length) {
+  const r = execute(make(new Map()), imports[i]);
+  assert(r.get("ok") === false, imports[i] + " must fail");
+  assert(r.get("error").get("kind") === "SyntaxError", imports[i] + " is refused by the parser: " + String(r.get("error").get("message")));
   i = i + 1;
 }
 println("confinement ok");

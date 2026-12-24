@@ -3,3 +3,4 @@
 *.o
 *.ll
 *.bc
+/test262/.run/
