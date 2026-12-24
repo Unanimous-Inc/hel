@@ -21,8 +21,9 @@ intended path and does not work yet, for two reasons that are outside this tree:
 
 - `Unanimous-Inc/packages`, the catalog the manifest names, does not exist, so there is nothing to
   resolve `hel` to a tarball URL and sha256;
-- tandem 4.12.0 still refuses the package-manager keys in a manifest —
-  `tandem pkg .` prints `package.tdm:4: unknown key 'compiler' (name, entry, deps)` — which is
+- tandem's package manager refuses the keys this manifest carries —
+  `tandem pkg .` prints `package.tdm:4: unknown key 'compiler' (name, entry, deps)` on 4.12.0 and on
+  main as of 24 Dec — which is
   [tandem#542](https://github.com/Unanimous-Inc/tandem/issues/542), open.
 
 So a consumer writes the path by hand:
@@ -46,10 +47,9 @@ make test                              # the tandem cases in tests/, then tests/
 make test262                           # vendor the pinned test262 subset from a checkout, print the table
 ```
 
-`make` needs a tandem compiler 4.12 or newer and clang. If your clang and `llvm-link` are different
-LLVM majors, tandem's IR merge writes bitcode clang cannot read and every build fails with
-`error: Invalid record`; `make NOLINK=1` hides `llvm-link` so the compiler links the runtime's
-objects instead (this host's clang is 22.1.8 and its `llvm-link` is 23.1.7).
+`make` needs a tandem compiler built from `main` (`4.13.0` is what the numbers here were measured
+with) and a `clang` plus `llvm-link` of the same LLVM major; the build below used `clang-23` and the
+system `llvm-link` 23.1.7. On a shared host pass `LOCK=/tmp/<file>` to serialise compiles.
 
 The CLI has five commands: `run` (with `--suspend-to <state>`), `eval`, `resume` (with
 `--answer <json>`), `state`, and `test262`. The hosts the CLI offers are `echo`, `double`,
@@ -135,18 +135,31 @@ construct the reference itself calls a boundary. That keeps **2380 of 3378 files
 are counted by reason in [`test262/VENDORED`](test262/VENDORED). The files themselves are not
 committed — `make test262` copies them from a local checkout.
 
-The table below is `script/test262-table.sh` run against the tree at its 23 Dec build, one directory
-per run, each judged by its own frontmatter (negative tests must fail in the phase and with the error
-type they name). Areas below are the top two path segments; the per-directory rows, with failure
-reasons, come from `bin/hel test262 test262/cases/<dir>`.
+The table below is `script/test262-table.sh` run against the tree at its 24 Dec build, one directory
+per run with a 180 s cap, each judged by its own frontmatter (negative tests must fail in the phase
+and with the error type they name). Areas below are the top two path segments; the per-directory
+rows, with failure reasons, come from `bin/hel test262 test262/cases/<dir>`.
 
-| measure | pass | total | share |
+| area | pass | total | share |
 |---|---:|---:|---:|
-| test262 subset, 23 Dec build | 869 | 2124 | 40.9% |
+| built-ins/Array | 182 | 954 | 19.1% |
+| built-ins/Math | 63 | 75 | 84.0% |
+| built-ins/Object | 43 | 103 | 41.7% |
+| built-ins/String | 136 | 401 | 33.9% |
+| language/expressions | 250 | 316 | 79.1% |
+| language/statements | 195 | 321 | 60.7% |
+| **total** | **869** | **2170** | **40.0%** |
 
-Four of the 62 selected directories were not included in that total at the time of writing: three
-timed out under the shared host lock and one crashed on a fractional slice index (fixed since). The
-per-area table is regenerated with `make test262`.
+Two of the 62 selected directories are not in that total: `built-ins/Array/prototype/indexOf` and
+`built-ins/Array/prototype/push` each hit the 180 s cap without printing a total. The per-area table
+is regenerated with `make test262`.
+
+`built-ins/Array` is the weak area and it is worth being precise about why. Arrays carry their
+methods on the instance, `Array.prototype` is an empty object, and each array built-in accepts a
+real array only (`as_array` checks the brand). So the tests that borrow a method through
+`Array.prototype.slice.call(arrayLike)` fail, and all 46 `built-ins/Array/prototype/slice` tests
+fail that way. The fractional-index crash that used to abort that directory is fixed: `norm_index`
+now truncates toward zero before clamping, so `[1,2,3].slice(0.5, 2.5)` answers instead of aborting.
 
 ## Language
 

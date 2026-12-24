@@ -626,7 +626,10 @@ fn as_array(rt: any, v: any, method: string): HObj {
 }
 
 fn norm_index(n: number, len: number): number {
-  let i = n;
+  if (n != n) {
+    return 0;
+  }
+  let i = n < 0 ? Math.ceil(n) : Math.floor(n);
   if (i < 0) {
     i = len + i;
   }
