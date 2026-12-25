@@ -1,15 +1,17 @@
 # hel
 
-A confined, resumable JavaScript runtime written in tandem: programs compile to bytecode and run on
-a VM that has no file, network, process or clock, and a run can be suspended at a host call, saved
-as bytes, and finished later in another process. It is a port of
-[`anomalyco/psychoscript`](https://github.com/anomalyco/psychoscript) (branch `dev`, its 23 Dec
-push) to tandem, with the same contract and the same result shape.
+hel is a confined sandbox for JavaScript. It is a runtime you embed when a program has to run with
+no ambient capability — no host files, no network, no process, no clock — and everything it can reach
+is something the embedder handed it on purpose. Programs compile to bytecode and run on a VM whose
+only way out is a host function the embedder registered; a run can be suspended at such a call,
+saved as bytes, and finished later in another process.
 
-It is **not** a wrapper around an existing engine (there is no V8, QuickJS or Node under it: the
-lexer, parser, compiler, VM, heap and built-ins are tandem source in `src/`), and it is not a
-general JavaScript implementation: the subset is named under [Language](#language) and the gaps are
-listed rather than implied.
+It is meant for untrusted or model-written scripts that ask schema-described tools for data: the
+embedder decides which tools exist and what each one does, and the sandbox offers the script
+nothing else. It is a runtime for a JavaScript subset rather than a general JavaScript
+implementation — the subset is named under [Language](#language) and the gaps are listed rather
+than implied — and it is **not** a wrapper around an existing engine (there is no V8, QuickJS or
+Node under it: the lexer, parser, compiler, VM, heap and built-ins are tandem source in `src/`).
 
 ## Installing it
 
@@ -68,7 +70,7 @@ const result = execute(make(hosts), "return double(21);");
 println(result.get("ok"), result.get("value"));   // true 42
 ```
 
-Results are a Map in upstream's shape:
+Results are a Map with these keys:
 
 | key | meaning |
 |---|---|
@@ -114,24 +116,47 @@ A program's global environment is built by `install_globals` in `src/builtins.td
 only: `Math`, `JSON`, `console`, `Object`, `Array`, `String`, `Number`, `Boolean`, the error
 constructors, `parseInt`, `parseFloat`, `isNaN`, `isFinite`, `NaN`, `Infinity`, `undefined` and
 `globalThis`. There is no binding for a file, a socket, a process, a clock, a random source, `eval`
-or `Function`, and the VM has no opcode that reaches one. The only call that leaves the program is a
-host function: `call_value` in `src/vm.tdm` reaches `host_call` in `src/index.tdm`, which invokes the
-tandem function the embedder registered and nothing else.
+or `Function`, and the VM has no opcode that reaches one.
 
-```
-$ bin/hel run examples/no-ambient.js
-{"ok":true,"type":"array","value":["import:absent","fetch:absent","require:absent","process:absent","Date:absent","setTimeout:absent","WebSocket:absent","eval:absent","ReferenceError","ReferenceError","ReferenceError","ReferenceError"],"logs":[]}
-```
+The only call that leaves the program is a host function: `call_value` in `src/vm.tdm` reaches
+`host_call` in `src/index.tdm`, which invokes the tandem function the embedder registered and
+nothing else. File or network access is therefore a grant the embedder makes by writing a host, never
+something the script can reach on its own. The hosts the bundled CLI registers are `echo`,
+`double`, `concat`, `boom` (a failure) and `ask` (the call that suspends a run); none of them
+touches a file, a socket, a process or a clock. The CLI itself reads the program file and the state
+file — that is host code, not a capability the program has.
 
 `tests/confinement.tdm` pins both halves: `typeof fetch` is `"undefined"`, and calling `fetch`,
 `require`, `process.exit` or `new Date()` fails with a `ReferenceError` naming the name.
+`examples/no-ambient.js` tries the usual ambient doors on purpose; its first attempt ends the run
+with:
+
+```
+$ bin/hel run examples/no-ambient.js
+{"ok":false,"error":{"kind":"ReferenceError","message":"fetch is not defined","location":{"line":10,"column":1},"suggestions":[]},"logs":[]}
+```
+
+### Limits: what is enforced and what is not
+
+- **Time: no wall-clock timeout, and no default instruction budget.** `bin/hel run` and
+  `bin/hel eval` set no limit, so a script such as `while (true) {}` keeps running until it is
+  killed from outside. An embedder can set a step budget with `prog.limit` before `execute`; the VM
+  counts instructions in `rt.steps` and throws `RangeError: the run passed its step budget` once
+  the count passes it. `src/test262.tdm` sets 4,000,000 steps per file. The budget is an ordinary
+  JavaScript error, so a script that catches the `RangeError` in a loop is not stopped by it.
+- **Memory: no limit.** `Heap` in `src/value.tdm` allocates cells without a cap, so a script that
+  keeps allocating arrays or objects grows the host process until the host runs out of memory; hel
+  does not refuse it first. A step budget also bounds allocation in a loop, since each iteration
+  spends instructions. The runtime's only fixed bound here is call depth: 2,000 frames, after which
+  a call throws `RangeError: Maximum call stack size exceeded` (`JSON.stringify` also refuses
+  nesting deeper than 200).
 
 ## test262
 
 Measured, not asserted. `script/vendor_test262.py` selects 62 directories from tc39/test262 at
 `250f204f`, keeping a file only when its own frontmatter asks for nothing the subset lacks: a module,
 an async test, a harness include beyond `test262/prelude.js`, a feature outside the subset, or a
-construct the reference itself calls a boundary. That keeps **2380 of 3378 files**; the 998 left out
+construct outside the subset's boundary. That keeps **2380 of 3378 files**; the 998 left out
 are counted by reason in [`test262/VENDORED`](test262/VENDORED). The files themselves are not
 committed — `make test262` copies them from a local checkout.
 
@@ -180,7 +205,7 @@ binding, and per-iteration `let` bindings inside a loop whose closures capture t
 ## Layout
 
 ```
-src/lexer.tdm     tokens, escapes, the reference's whitespace and comment rules
+src/lexer.tdm     tokens, escapes, JavaScript's whitespace and comment rules
 src/parser.tdm    precedence-climbing parser with automatic semicolon insertion and positions
 src/compile.tdm   bytecode compiler: scopes by name, try/finally handlers, the function table
 src/opcodes.tdm   the instruction set
@@ -198,4 +223,4 @@ examples/         runnable programs, including the one that tries every ambient 
 ## Licence
 
 Proprietary, Unanimous Inc. All rights reserved. test262 files carry their own licence when vendored
-(`test262/LICENSE.test262`); the source language is psychoscript's, under MIT.
+(`test262/LICENSE.test262`).
