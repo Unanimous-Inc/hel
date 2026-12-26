@@ -29,6 +29,7 @@ test: bin/hel
 	  $(LOCKED) $(TANDEM) run "$$file" >/dev/null 2>&1 || { printf 'FAIL\n'; exit 1; }; \
 	  printf 'ok (%s)\n' "$$(basename $$file)"; \
 	done
+	sh tests/packages.sh
 	sh tests/cross-process.sh
 	@printf 'all tests ok\n'
 

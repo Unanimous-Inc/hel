@@ -1,0 +1,805 @@
+// src/packages.tdm -- installing a pure package into the sandbox's cache.
+//
+// The fetch, the eligibility check and the cache live here, in the host. The package's source is
+// composed into the program that hel compiles, so it runs in the same VM as the script and has
+// exactly the capabilities the script has: no file, no socket, no process, no environment. The
+// fetch is the embedder's one act of network access and it happens before the run starts.
+
+import { tokenize, Tok, SyntaxIssue } from "./lexer.tdm";
+
+export class PackageIssue {
+  message: string = "";
+
+  constructor(message: string) {
+    this.message = message;
+  }
+}
+
+export class Package {
+  spec: string = "";
+  name: string = "";
+  version: string = "";
+  integrity: string = "";
+  integrity_key: string = "";
+  entry: string = "";
+  source: string = "";
+  source_hash: string = "";
+  package_json: string = "";
+  cache_path: string = "";
+  cached: boolean = false;
+}
+
+export class InstallOptions {
+  registry: string = "https://registry.npmjs.org";
+  cache_root: string = "";
+  offline: boolean = false;
+}
+
+export fn default_options(): InstallOptions {
+  const opt = new InstallOptions();
+  const r: any = env.get("HEL_REGISTRY");
+  if (r != undefined && String(r) != "") {
+    opt.registry = String(r);
+  }
+  const c: any = env.get("HEL_PACKAGE_CACHE");
+  if (c != undefined && String(c) != "") {
+    opt.cache_root = String(c);
+  }
+  const f: any = env.get("HEL_OFFLINE");
+  if (f != undefined && String(f) == "1") {
+    opt.offline = true;
+  }
+  return opt;
+}
+
+export fn cache_root(opt: InstallOptions): string {
+  if (opt.cache_root != "") {
+    return opt.cache_root;
+  }
+  return os.homedir() + "/.cache/hel/packages";
+}
+
+// ---- the specifier ----------------------------------------------------------------------------
+
+fn name_char(ch: string): boolean {
+  if (ch >= "a" && ch <= "z") {
+    return true;
+  }
+  if (ch >= "0" && ch <= "9") {
+    return true;
+  }
+  return ch == "-" || ch == "_" || ch == "." || ch == "/" || ch == "@";
+}
+
+fn version_char(ch: string): boolean {
+  if (ch >= "a" && ch <= "z") {
+    return true;
+  }
+  if (ch >= "A" && ch <= "Z") {
+    return true;
+  }
+  if (ch >= "0" && ch <= "9") {
+    return true;
+  }
+  return ch == "-" || ch == "_" || ch == "." || ch == "+";
+}
+
+// A specifier is exactly `name@version` (a scoped name keeps its leading @). The version is an
+// exact published version, not a range: what is installed is what the integrity hash names.
+export fn split_spec(spec: string): string[] {
+  const at = spec.lastIndexOf("@");
+  if (at <= 0) {
+    throw new PackageIssue("malformed package specifier '" + spec + "': expected name@version");
+  }
+  const name = spec.slice(0, at);
+  const version = spec.slice(at + 1, spec.length);
+  if (name == "" || name.length > 214 || name == "." || name.indexOf("..") >= 0) {
+    throw new PackageIssue("malformed package name in '" + spec + "'");
+  }
+  if (name[0] == "/") {
+    throw new PackageIssue("malformed package name in '" + spec + "'");
+  }
+  let i = 0;
+  while (i < name.length) {
+    if (!name_char(name[i])) {
+      throw new PackageIssue("malformed package name in '" + spec + "'");
+    }
+    i = i + 1;
+  }
+  if (version == "" || version.length > 64 || !(version[0] >= "0" && version[0] <= "9")) {
+    throw new PackageIssue("malformed version in '" + spec + "': expected an exact version like 1.2.3");
+  }
+  i = 0;
+  while (i < version.length) {
+    if (!version_char(version[i])) {
+      throw new PackageIssue("malformed version in '" + spec + "': expected an exact version like 1.2.3");
+    }
+    i = i + 1;
+  }
+  const parts: string[] = [];
+  parts.push(name);
+  parts.push(version);
+  return parts;
+}
+
+// ---- hashing ----------------------------------------------------------------------------------
+
+fn hex_of(bytes: string): string {
+  const digits = "0123456789abcdef";
+  let out = "";
+  let i = 0;
+  while (i < bytes.length) {
+    const b = bytes.charCodeAt(i);
+    const hi = (b - (b % 16)) / 16;
+    out = out + digits[hi] + digits[b % 16];
+    i = i + 1;
+  }
+  return out;
+}
+
+fn b64_value(ch: string): number {
+  if (ch >= "A" && ch <= "Z") {
+    return ch.codePointAt(0) - 65;
+  }
+  if (ch >= "a" && ch <= "z") {
+    return ch.codePointAt(0) - 97 + 26;
+  }
+  if (ch >= "0" && ch <= "9") {
+    return ch.codePointAt(0) - 48 + 52;
+  }
+  if (ch == "+") {
+    return 62;
+  }
+  if (ch == "/") {
+    return 63;
+  }
+  return -1;
+}
+
+// Decode base64 straight to hex. Going through a byte string is not safe here: a digest can hold a
+// zero byte and a decoded string stops where one sits.
+fn base64_to_hex(b64: string): string {
+  const digits = "0123456789abcdef";
+  let out = "";
+  let acc = 0;
+  let bits = 0;
+  let i = 0;
+  while (i < b64.length) {
+    const v = b64_value(b64[i]);
+    if (v >= 0) {
+      acc = (acc * 64 + v) % 4096;
+      bits = bits + 6;
+      while (bits >= 8) {
+        bits = bits - 8;
+        const step = Math.pow(2, bits);
+        const byte = Math.floor(acc / step) % 256;
+        acc = acc % step;
+        const hi = (byte - (byte % 16)) / 16;
+        out = out + digits[hi] + digits[byte % 16];
+      }
+    }
+    i = i + 1;
+  }
+  return out;
+}
+
+fn hash_with(algo: string, data: string): string {
+  if (algo == "sha512") {
+    return crypto.sha512(data);
+  }
+  if (algo == "sha256") {
+    return crypto.sha256(data);
+  }
+  return crypto.sha1(data);
+}
+
+// An SRI string (`sha512-<base64>`) as one algorithm and its hex digest. The hex form is the cache
+// key's last component, because base64 carries "/" and "+" and is not a directory name.
+export fn parse_integrity(integrity: string): string[] {
+  const whole = integrity.trim();
+  if (whole == "") {
+    throw new PackageIssue("the registry did not publish an integrity hash for this package");
+  }
+  let end = whole.indexOf(" ");
+  let first = whole;
+  if (end >= 0) {
+    first = whole.slice(0, end);
+  }
+  const dash = first.indexOf("-");
+  if (dash <= 0) {
+    throw new PackageIssue("unrecognised integrity hash '" + integrity + "'");
+  }
+  const algo = first.slice(0, dash);
+  if (algo != "sha512" && algo != "sha256" && algo != "sha1") {
+    throw new PackageIssue("unsupported integrity algorithm '" + algo + "'");
+  }
+  const b64 = first.slice(dash + 1, first.length);
+  const out: string[] = [];
+  out.push(algo);
+  out.push(base64_to_hex(b64));
+  return out;
+}
+
+export fn integrity_key(integrity: string): string {
+  const parts = parse_integrity(integrity);
+  return parts[0] + "-" + parts[1];
+}
+
+// Does `data` hash to the registry's integrity string? The answer is a plain boolean so the caller
+// can name expected and got in one sentence.
+export fn integrity_holds(data: string, integrity: string): boolean {
+  const parts = parse_integrity(integrity);
+  return hash_with(parts[0], data) == parts[1];
+}
+
+fn sri_of(data: string): string {
+  return "sha512:" + crypto.sha512(data);
+}
+
+// ---- the registry -----------------------------------------------------------------------------
+
+fn fetch_text(url: string): string {
+  const res: any = http.get(url);
+  if (res == null) {
+    throw new PackageIssue("fetch " + url + " answered nothing");
+  }
+  const status = Number(res.status);
+  if (status != 200) {
+    throw new PackageIssue("fetch " + url + " returned HTTP " + String(status));
+  }
+  return String(res.body);
+}
+
+// ---- the tarball ------------------------------------------------------------------------------
+
+// Tandem strings are counted in characters, not bytes, so a raw tar is walked as bytes read back
+// from a scratch file; a package's text is decoded from its UTF-8 bytes afterwards.
+fn bytes_to_ascii(bytes: any[], start: number, len: number): string {
+  let out = "";
+  let i = start;
+  const stop = start + len;
+  while (i < stop && i < bytes.length) {
+    const b = bytes[i];
+    if (b == 0) {
+      break;
+    }
+    if (b < 128) {
+      out = out + String.fromCharCode(b);
+    } else {
+      out = out + "?";
+    }
+    i = i + 1;
+  }
+  return out;
+}
+
+fn utf8_of(bytes: any[], start: number, end: number): string {
+  let out = "";
+  let i = start;
+  while (i < end && i < bytes.length) {
+    const b = bytes[i];
+    if (b < 128) {
+      out = out + String.fromCharCode(b);
+      i = i + 1;
+    } else if (b >= 192 && b < 224 && i + 1 < end) {
+      const cp = (b - 192) * 64 + (bytes[i + 1] - 128);
+      out = out + String.fromCodePoint(cp);
+      i = i + 2;
+    } else if (b >= 224 && b < 240 && i + 2 < end) {
+      const cp = (b - 224) * 4096 + (bytes[i + 1] - 128) * 64 + (bytes[i + 2] - 128);
+      out = out + String.fromCodePoint(cp);
+      i = i + 3;
+    } else if (b >= 240 && i + 3 < end) {
+      const cp = (b - 240) * 262144 + (bytes[i + 1] - 128) * 4096 + (bytes[i + 2] - 128) * 64 + (bytes[i + 3] - 128);
+      out = out + String.fromCodePoint(cp);
+      i = i + 4;
+    } else {
+      out = out + String.fromCodePoint(b);
+      i = i + 1;
+    }
+  }
+  return out;
+}
+
+fn read_octal_bytes(bytes: any[], start: number, len: number): number {
+  let n = 0;
+  let i = start;
+  const stop = start + len;
+  while (i < stop && i < bytes.length) {
+    const c = bytes[i];
+    if (c == 0 || c == 32) {
+      i = i + 1;
+      continue;
+    }
+    if (c < 48 || c > 55) {
+      break;
+    }
+    n = n * 8 + (c - 48);
+    i = i + 1;
+  }
+  return n;
+}
+
+fn pax_path(content: string): string {
+  const at = content.indexOf(" path=");
+  if (at < 0) {
+    return "";
+  }
+  const start = at + 6;
+  let end = content.length;
+  const nl2 = content.indexOf("\n", start);
+  if (nl2 >= 0) {
+    end = nl2;
+  }
+  return content.slice(start, end);
+}
+
+export class Tarball {
+  files: any = null;
+  names: string[] = [];
+  root: string = "";
+}
+
+fn keeps_content(name: string): boolean {
+  if (name.length >= 3 && name.slice(name.length - 3, name.length) == ".js") {
+    return true;
+  }
+  if (name.length >= 4 && name.slice(name.length - 4, name.length) == ".cjs") {
+    return true;
+  }
+  if (name.length >= 5 && name.slice(name.length - 5, name.length) == ".json") {
+    return true;
+  }
+  return false;
+}
+
+fn read_tarball_bytes(bytes: any[]): Tarball {
+  const files: any = new Map();
+  const names: string[] = [];
+  let pending = "";
+  let off = 0;
+  const total = bytes.length;
+  while (off + 512 <= total) {
+    let all_zero = true;
+    let k = 0;
+    while (k < 512) {
+      if (bytes[off + k] != 0) {
+        all_zero = false;
+        break;
+      }
+      k = k + 1;
+    }
+    if (all_zero) {
+      break;
+    }
+    let name = bytes_to_ascii(bytes, off, 100);
+    const prefix = bytes_to_ascii(bytes, off + 345, 155);
+    if (prefix != "") {
+      name = prefix + "/" + name;
+    }
+    const size = read_octal_bytes(bytes, off + 124, 12);
+    const type = bytes[off + 156];
+    if (name.length >= 2 && name.slice(0, 2) == "./") {
+      name = name.slice(2, name.length);
+    }
+    const data_start = off + 512;
+    let data_end = data_start + size;
+    if (data_end > total) {
+      data_end = total;
+    }
+    if (type == 120 || type == 103) {
+      const path_part = pax_path(utf8_of(bytes, data_start, data_end));
+      if (path_part != "") {
+        pending = path_part;
+      }
+    } else if (type == 76) {
+      let end2 = data_start;
+      while (end2 < data_end && bytes[end2] != 0) {
+        end2 = end2 + 1;
+      }
+      pending = bytes_to_ascii(bytes, data_start, end2 - data_start);
+    } else {
+      if (pending != "") {
+        name = pending;
+        pending = "";
+      }
+      if (type == 48 || type == 0) {
+        names.push(name);
+        if (keeps_content(name)) {
+          files.set(name, utf8_of(bytes, data_start, data_end));
+        }
+      }
+    }
+    let blocks = (size + 511) / 512;
+    blocks = blocks - (blocks % 1);
+    off = off + 512 + blocks * 512;
+  }
+  const tb = new Tarball();
+  tb.files = files;
+  tb.names = names;
+  let root = "";
+  let i = 0;
+  while (i < names.length) {
+    const n = names[i];
+    if (n == "package/package.json") {
+      root = "package";
+      break;
+    }
+    i = i + 1;
+  }
+  if (root == "") {
+    i = 0;
+    while (i < names.length) {
+      const n = names[i];
+      if (n.length > 13 && n.slice(n.length - 13, n.length) == "/package.json") {
+        const slash = n.indexOf("/");
+        if (slash > 0 && n.indexOf("/", slash + 1) < 0) {
+          root = n.slice(0, slash);
+          break;
+        }
+      }
+      i = i + 1;
+    }
+  }
+  if (root == "") {
+    throw new PackageIssue("the tarball has no package.json");
+  }
+  tb.root = root;
+  return tb;
+}
+
+export fn read_tarball(gz: string): Tarball {
+  const tar = gzip.decompress(gz);
+  const tmp = os.tmpdir() + "/hel-tar-" + crypto.randomHex(8);
+  fs.writeFile(tmp, tar);
+  const bytes = fs.readFileBytes(tmp);
+  fs.unlink(tmp);
+  return read_tarball_bytes(bytes);
+}
+
+// ---- eligibility ------------------------------------------------------------------------------
+
+fn basename(path: string): string {
+  const slash = path.lastIndexOf("/");
+  if (slash < 0) {
+    return path;
+  }
+  return path.slice(slash + 1, path.length);
+}
+
+fn refuse_script(spec: string, scripts: any, key: string): void {
+  const v: any = scripts[key];
+  if (v != undefined && v != null && String(v) != "") {
+    throw new PackageIssue(
+      "ineligible " + spec + ": package.json declares a '" + key + "' lifecycle script, and hel runs no install-time code"
+    );
+  }
+}
+
+fn refuse_deps(spec: string, pkg: any, key: string): void {
+  const v: any = pkg[key];
+  if (v != undefined && v != null) {
+    const text = JSON.stringify(v);
+    if (text != "{}" && text != "null") {
+      throw new PackageIssue(
+        "ineligible " + spec + ": package has " + key + " " + text + "; hel installs self-contained packages, not dependency trees"
+      );
+    }
+  }
+}
+
+// The choices that make a package a pure JavaScript (or compiled TypeScript) module rather than a
+// thing that wants to configure, build, or fetch on install. Every refusal names what it saw.
+export fn check_eligibility(spec: string, pkg: any, names: string[]): void {
+  const pkg_name: any = pkg["name"];
+  if (pkg_name == undefined || pkg_name == null || String(pkg_name) == "") {
+    throw new PackageIssue("ineligible " + spec + ": package.json has no name");
+  }
+  const pkg_ver: any = pkg["version"];
+  if (pkg_ver == undefined || pkg_ver == null || String(pkg_ver) == "") {
+    throw new PackageIssue("ineligible " + spec + ": package.json has no version");
+  }
+  const parts = split_spec(spec);
+  if (String(pkg_name) != parts[0] || String(pkg_ver) != parts[1]) {
+    throw new PackageIssue(
+      "ineligible " + spec + ": the tarball holds " + String(pkg_name) + "@" + String(pkg_ver)
+    );
+  }
+  const scripts: any = pkg["scripts"];
+  if (scripts != undefined && scripts != null) {
+    refuse_script(spec, scripts, "preinstall");
+    refuse_script(spec, scripts, "install");
+    refuse_script(spec, scripts, "postinstall");
+    refuse_script(spec, scripts, "prepare");
+  }
+  refuse_deps(spec, pkg, "dependencies");
+  refuse_deps(spec, pkg, "optionalDependencies");
+  if (pkg["gypfile"] == true) {
+    throw new PackageIssue("ineligible " + spec + ": package.json sets gypfile, a native addon");
+  }
+  let i = 0;
+  while (i < names.length) {
+    const n = names[i];
+    const b = basename(n);
+    if (b == "binding.gyp") {
+      throw new PackageIssue("ineligible " + spec + ": the tarball contains binding.gyp, a native addon");
+    }
+    if (n.length > 5 && n.slice(n.length - 5, n.length) == ".node") {
+      throw new PackageIssue("ineligible " + spec + ": the tarball contains a compiled native addon (" + n + ")");
+    }
+    i = i + 1;
+  }
+}
+
+fn choose_entry(spec: string, pkg: any): string {
+  let entry = "index.js";
+  const main_val: any = pkg["main"];
+  if (main_val != undefined && main_val != null) {
+    entry = String(main_val);
+  }
+  if (entry == "") {
+    entry = "index.js";
+  }
+  if (entry.length >= 2 && entry.slice(0, 2) == "./") {
+    entry = entry.slice(2, entry.length);
+  }
+  if (entry[0] == "/" || entry.indexOf("..") >= 0) {
+    throw new PackageIssue("ineligible " + spec + ": main ('" + entry + "') leaves the package");
+  }
+  const type_any: any = pkg["type"];
+  if (type_any != undefined && type_any != null && String(type_any) == "module") {
+    throw new PackageIssue(
+      "ineligible " + spec + ": package.json sets type module (ESM); hel loads a CommonJS entry only"
+    );
+  }
+  if (entry.length >= 4 && entry.slice(entry.length - 4, entry.length) == ".mjs") {
+    throw new PackageIssue(
+      "ineligible " + spec + ": main ('" + entry + "') is an ESM module; hel loads a CommonJS entry only"
+    );
+  }
+  if (entry.length >= 3 && entry.slice(entry.length - 3, entry.length) == ".ts") {
+    throw new PackageIssue(
+      "ineligible " + spec + ": main ('" + entry + "') is TypeScript source; hel runs JavaScript and does not transpile, so install a package whose main is compiled JavaScript"
+    );
+  }
+  if (!(entry.length >= 3 && entry.slice(entry.length - 3, entry.length) == ".js") &&
+      !(entry.length >= 4 && entry.slice(entry.length - 4, entry.length) == ".cjs")) {
+    throw new PackageIssue("ineligible " + spec + ": main ('" + entry + "') is not a JavaScript file");
+  }
+  return entry;
+}
+
+// ---- the cache --------------------------------------------------------------------------------
+
+fn cache_version_dir(opt: InstallOptions, name: string, version: string): string {
+  return cache_root(opt) + "/" + name + "/" + version;
+}
+
+fn remove_dir(path: string): void {
+  if (fs.exists(path)) {
+    fs.rm(path, { recursive: true, force: true });
+  }
+}
+
+fn cache_lookup(spec: string, name: string, version: string, opt: InstallOptions): any {
+  const dir = cache_version_dir(opt, name, version);
+  const cur = dir + "/current";
+  if (!fs.exists(cur)) {
+    return null;
+  }
+  const key = fs.readFile(cur).trim();
+  if (key == "") {
+    return null;
+  }
+  const pkg_dir = dir + "/" + key;
+  const meta_path = pkg_dir + "/meta.json";
+  const entry_path = pkg_dir + "/entry.js";
+  const pj_path = pkg_dir + "/package.json";
+  if (!fs.exists(meta_path) || !fs.exists(entry_path) || !fs.exists(pj_path)) {
+    return null;
+  }
+  let meta: any = null;
+  try {
+    meta = JSON.parse(fs.readFile(meta_path));
+  } catch (e) {
+    return null;
+  }
+  const source = fs.readFile(entry_path);
+  const want = String(meta["entry_sha512"]);
+  if (crypto.sha512(source) != want) {
+    // The cached copy no longer hashes to what the entry recorded: treat it as a miss and refetch.
+    return null;
+  }
+  const p = new Package();
+  p.spec = spec;
+  p.name = name;
+  p.version = version;
+  p.integrity = String(meta["integrity"]);
+  p.integrity_key = key;
+  p.entry = String(meta["entry"]);
+  p.source = source;
+  p.source_hash = want;
+  p.package_json = fs.readFile(pj_path);
+  p.cache_path = pkg_dir;
+  p.cached = true;
+  return p;
+}
+
+fn cache_store(
+  spec: string, name: string, version: string, opt: InstallOptions,
+  integrity: string, entry: string, source: string, pj_text: string
+): Package {
+  const rule = parse_integrity(integrity);
+  const key = rule[0] + "-" + rule[1];
+  const dir = cache_version_dir(opt, name, version);
+  fs.mkdir(dir, { recursive: true });
+  const target = dir + "/" + key;
+  remove_dir(target);
+  const tmp = dir + "/.tmp-" + crypto.randomHex(6);
+  fs.mkdir(tmp, { recursive: true });
+  fs.writeFile(tmp + "/entry.js", source);
+  fs.writeFile(tmp + "/package.json", pj_text);
+  const meta: any = {};
+  meta["name"] = name;
+  meta["version"] = version;
+  meta["spec"] = spec;
+  meta["integrity"] = integrity;
+  meta["integrity_key"] = key;
+  meta["entry"] = entry;
+  meta["entry_sha512"] = crypto.sha512(source);
+  fs.writeFile(tmp + "/meta.json", JSON.stringify(meta));
+  fs.rename(tmp, target);
+  const cur_tmp = dir + "/.current-" + crypto.randomHex(6);
+  fs.writeFile(cur_tmp, key);
+  fs.rename(cur_tmp, dir + "/current");
+  const p = new Package();
+  p.spec = spec;
+  p.name = name;
+  p.version = version;
+  p.integrity = integrity;
+  p.integrity_key = key;
+  p.entry = entry;
+  p.source = source;
+  p.source_hash = meta["entry_sha512"];
+  p.package_json = pj_text;
+  p.cache_path = target;
+  p.cached = false;
+  return p;
+}
+
+// ---- install ----------------------------------------------------------------------------------
+
+export fn load_package(spec: string, opt: InstallOptions): Package {
+  const parts = split_spec(spec);
+  const name = parts[0];
+  const version = parts[1];
+  const hit: any = cache_lookup(spec, name, version, opt);
+  if (hit != null) {
+    return hit as Package;
+  }
+  if (opt.offline) {
+    throw new PackageIssue("cache miss for " + spec + " and offline mode is on");
+  }
+  const meta_text = fetch_text(opt.registry + "/" + name + "/" + version);
+  let meta: any = null;
+  try {
+    meta = JSON.parse(meta_text);
+  } catch (e) {
+    throw new PackageIssue("the registry answered malformed metadata for " + spec);
+  }
+  const dist: any = meta["dist"];
+  if (dist == undefined || dist == null) {
+    throw new PackageIssue("the registry metadata for " + spec + " has no dist");
+  }
+  const integrity_any: any = dist["integrity"];
+  if (integrity_any == undefined || integrity_any == null || String(integrity_any) == "") {
+    throw new PackageIssue("the registry did not publish an integrity hash for " + spec);
+  }
+  const integrity = String(integrity_any);
+  const url_any: any = dist["tarball"];
+  if (url_any == undefined || url_any == null || String(url_any) == "") {
+    throw new PackageIssue("the registry metadata for " + spec + " has no tarball url");
+  }
+  const tarball = fetch_text(String(url_any));
+  if (!integrity_holds(tarball, integrity)) {
+    throw new PackageIssue(
+      "integrity mismatch for " + spec + ": the registry declared " + integrity + ", the tarball hashed to " + sri_of(tarball) + "; nothing was cached"
+    );
+  }
+  const tb = read_tarball(tarball);
+  const pj_path = tb.root + "/package.json";
+  const pj_text = String(tb.files.get(pj_path));
+  let pkg: any = null;
+  try {
+    pkg = JSON.parse(pj_text);
+  } catch (e) {
+    throw new PackageIssue("ineligible " + spec + ": package.json is not valid JSON");
+  }
+  check_eligibility(spec, pkg, tb.names);
+  const entry = choose_entry(spec, pkg);
+  const entry_path = tb.root + "/" + entry;
+  if (!tb.files.has(entry_path)) {
+    throw new PackageIssue("ineligible " + spec + ": main ('" + entry + "') is not in the tarball");
+  }
+  const source = String(tb.files.get(entry_path));
+  return cache_store(spec, name, version, opt, integrity, entry, source, pj_text);
+}
+
+// ---- the source transform ---------------------------------------------------------------------
+
+// Every `install("name@version")` call in a program, read from the script's own tokens so comments
+// and strings that merely mention install do not look like calls.
+export fn install_specs(src: string): string[] {
+  const out: string[] = [];
+  let toks: any = [];
+  try {
+    toks = tokenize(src);
+  } catch (e) {
+    return out;
+  }
+  let i = 0;
+  while (i + 3 < toks.length) {
+    const a = toks[i];
+    const b = toks[i + 1];
+    const c = toks[i + 2];
+    const d = toks[i + 3];
+    let member = false;
+    if (i > 0) {
+      const prev = toks[i - 1];
+      if (prev.t == "punct" && (prev.v == "." || prev.v == "?.")) {
+        member = true;
+      }
+    }
+    if (!member && a.t == "ident" && a.v == "install" && b.t == "punct" && b.v == "(" &&
+        c.t == "str" && d.t == "punct" && d.v == ")") {
+      const spec = String(c.v);
+      let seen = false;
+      let j = 0;
+      while (j < out.length) {
+        if (out[j] == spec) {
+          seen = true;
+          break;
+        }
+        j = j + 1;
+      }
+      if (!seen) {
+        out.push(spec);
+      }
+      i = i + 4;
+      continue;
+    }
+    i = i + 1;
+  }
+  return out;
+}
+
+// Append the package functions and `install` to the program. The append keeps the script's own line
+// numbers intact; function declarations are hoisted, so the script can call install from line one.
+export fn compose_source(src: string, pkgs: Package[]): string {
+  let out = src;
+  out = out + "\n";
+  let i = 0;
+  while (i < pkgs.length) {
+    out = out + "function __hel_package_" + String(i) + "() {\n";
+    out = out + "  const module = { exports: {} };\n";
+    out = out + "  const exports = module.exports;\n";
+    out = out + pkgs[i].source + "\n";
+    out = out + "  return module.exports;\n";
+    out = out + "}\n";
+    i = i + 1;
+  }
+  out = out + "var __hel_package_cache;\n";
+  out = out + "function install(spec) {\n";
+  out = out + "  if (__hel_package_cache === undefined) { __hel_package_cache = {}; }\n";
+  i = 0;
+  while (i < pkgs.length) {
+    out = out + "  if (spec === " + JSON.stringify(pkgs[i].spec) + ") {\n";
+    out = out + "    if (__hel_package_cache[spec] === undefined) { __hel_package_cache[spec] = __hel_package_" + String(i) + "(); }\n";
+    out = out + "    return __hel_package_cache[spec];\n";
+    out = out + "  }\n";
+    i = i + 1;
+  }
+  out = out + "  throw new ReferenceError(\"install: package \" + spec + \" is not in this program\");\n";
+  out = out + "}\n";
+  return out;
+}

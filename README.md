@@ -45,7 +45,8 @@ lands (`import { make, execute, host } from "../hel/src/index.tdm"`), and then a
 make                                   # bin/hel, built with the tandem compiler
 bin/hel run examples/hello.js          # run a program: {"ok":true,"type":"object","value":{...},"logs":[...]}
 bin/hel eval 'return [1, 2, 3].map(n => n * 2);'
-make test                              # the tandem cases in tests/, then tests/cross-process.sh
+bin/hel install left-pad@1.3.0         # fetch one pure package into the cache (see Packages)
+make test                              # the tandem cases in tests/, then tests/packages.sh and tests/cross-process.sh
 make test262                           # vendor the pinned test262 subset from a checkout, print the table
 ```
 
@@ -53,7 +54,7 @@ make test262                           # vendor the pinned test262 subset from a
 with) and a `clang` plus `llvm-link` of the same LLVM major; the build below used `clang-23` and the
 system `llvm-link` 23.1.7. On a shared host pass `LOCK=/tmp/<file>` to serialise compiles.
 
-The CLI has five commands: `run` (with `--suspend-to <state>`), `eval`, `resume` (with
+The CLI has six commands: `run` (with `--suspend-to <state>`), `eval`, `install`, `resume` (with
 `--answer <json>`), `state`, and `test262`. The hosts the CLI offers are `echo`, `double`,
 `concat`, `boom` (a failure) and `ask` (the call that suspends a run).
 
@@ -151,6 +152,72 @@ $ bin/hel run examples/no-ambient.js
   a call throws `RangeError: Maximum call stack size exceeded` (`JSON.stringify` also refuses
   nesting deeper than 200).
 
+## Packages: `install("name@version")`
+
+A script can bring in a pure npm package with one line:
+
+```js
+const greet = install("hello-pkg@1.0.0");
+return greet("hel");
+```
+
+`install` is a plain global the CLI defines when the program calls it; the specifier is exactly
+`name@version` (no ranges, and a scoped name keeps its leading `@`), written as a string literal in
+the call — a computed specifier is not resolved before the run. Git dependencies are not supported. `bin/hel install name@version` fetches the same package into the cache without
+running a script. `run` and `eval` resolve every `install("...")` in the source before the program
+starts.
+
+**The fetch and the cache are the host's.** For a miss, hel reads `<registry>/<name>/<version>`
+(default registry `https://registry.npmjs.org`, overridable with `--registry` or `HEL_REGISTRY`),
+takes `dist.tarball` and `dist.integrity`, downloads the tarball, checks its digest, reads the
+`package.json` inside it, and only then writes the entry. The script itself never touches the
+network: the package runs in the same VM as the script and can reach exactly what the script can
+reach.
+
+**Eligibility: a pure package only.** A package is installed only when all of these hold; otherwise
+`install` fails with a `PackageError` naming the reason, nothing is written to the cache, and the
+script does not run.
+
+- `package.json` has the same `name` and `version` as the specifier.
+- No install-time lifecycle script: `preinstall`, `install`, `postinstall` or `prepare` is absent
+  or empty in `scripts`. The installer never executes package code, so a package cannot write a
+  config file at install time.
+- No native addon: no `gypfile: true`, no `binding.gyp`, no `.node` file in the tarball.
+- No runtime dependency tree: `dependencies` and `optionalDependencies` are absent or empty. hel
+  installs one self-contained package, not a resolved graph.
+- A CommonJS JavaScript entry: `main` (or `index.js`) ends `.js` or `.cjs` and exists in the
+  tarball, and `package.json` does not set `type: module`. ESM entries (`.mjs` or `type: module`)
+  and raw TypeScript entries (`.ts`) are refused. A TypeScript-written package whose published
+  `main` is its compiled JavaScript — the normal npm shape — is eligible; hel does not transpile.
+- The tarball's sha512 matches the registry's `dist.integrity`. A mismatch fails loudly,
+  `integrity mismatch for name@version`, and caches nothing.
+
+The installed entry also has to fit hel's language subset (see [Language](#language)): classes,
+template literals and the other named boundaries are refused by the compiler at run time, not
+silently misread. There is no automatic install of packages the script references as bare names.
+
+**The cache** lives on the sandbox host at `~/.cache/hel/packages` (`--cache <dir>` or
+`HEL_PACKAGE_CACHE` overrides it). An entry is keyed by all three facts — name, version and the
+integrity hash — at `<cache>/<name>/<version>/<algorithm>-<hex digest>/`: the directory holds
+`entry.js`, the package's `package.json`, and `meta.json`; `<cache>/<name>/<version>/current`
+names the integrity key in use. A lookup reads `current`, rehashes `entry.js` and compares it with
+`meta.json`; a corrupted or missing entry is a miss, so a later run fetches again instead of serving
+damaged code. A cache hit makes no network request. With `--offline` (or `HEL_OFFLINE=1`) a miss is
+refused with "cache miss ... offline mode is on" rather than fetched.
+
+**Confinement is enforced by the sandbox, not by trusting the package.** The installer prepends
+nothing to the host environment and grants the package no host function: its wrapper appends a
+function per package and one `install(spec)` function to the program, and the package body is a
+function in that same program. There is no binding for `fetch`, `require`, `fs`, `process`,
+`child_process`, `env`, `WebSocket` or `XMLHttpRequest` anywhere in the VM, so a package that
+tries any of them — including through `globalThis` — fails with a `ReferenceError` naming the name
+it asked for. `tests/packages.sh` installs a package that attempts each door (host filesystem via
+`require("fs")` and `fs.readFileSync`, network via `fetch`, process spawn via
+`child_process.spawn`, environment via `process.env` and `env.get`) and asserts every attempt
+is refused, that the test's `HEL_SECRET` value never appears in the output, and that a package's
+`postinstall` script never runs. The same test proves the cache: one fetch for two runs, a tampered
+entry refetched, and a cached run that still answers after the registry is stopped.
+
 ## test262
 
 Measured, not asserted. `script/vendor_test262.py` selects 62 directories from tc39/test262 at
@@ -214,9 +281,10 @@ src/value.tdm     the value model (primitives + heap cells addressed by id) and 
 src/builtins.tdm  Math, JSON, Object, Array, String, Number and the method tables
 src/snapshot.tdm  a run as bytes, and bytes as a run
 src/index.tdm     the package surface: Program, host ABI, results, resume
+src/packages.tdm  pure-package eligibility, registry fetch, integrity check and cache
 src/main.tdm      the CLI
 src/test262.tdm   the conformance runner and its table
-tests/            tandem cases (make test) and the cross-process proof
+tests/            tandem cases (make test), the package proof and the cross-process proof
 examples/         runnable programs, including the one that tries every ambient door
 ```
 

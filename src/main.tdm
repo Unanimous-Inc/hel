@@ -6,6 +6,10 @@ import {
 } from "./index.tdm";
 import { run_directory } from "./test262.tdm";
 import { HObj, is_num, is_str, is_bool } from "./value.tdm";
+import {
+  InstallOptions, Package, PackageIssue, default_options, load_package, install_specs,
+  compose_source,
+} from "./packages.tdm";
 
 fn q(x: any): string {
   if (x === undefined) {
@@ -118,13 +122,50 @@ fn usage(): void {
   println("");
   println("  hel run <file.js> [--suspend-to <state>]   run a program (hosts: echo, double, concat, boom, ask)");
   println("  hel eval \"<source>\"                        run one expression");
+  println("  hel install <name@version>                 fetch a pure package into the cache");
   println("  hel resume <state> --answer <json>         resume a suspended run in this process");
   println("  hel state <state>                          what a saved run is waiting for");
   println("  hel test262 <dir>                          run a test262 subset, one row per area");
+  println("");
+  println("  A script calls install(\"name@version\") to get a package; run and eval resolve it first.");
+  println("  Options: --registry <url>  --cache <dir>  --offline");
+  println("  Env: HEL_REGISTRY  HEL_PACKAGE_CACHE (default ~/.cache/hel/packages)  HEL_OFFLINE=1");
 }
 
 fn read_source(path: string): string {
   return fs.readFile(path);
+}
+
+fn package_error(message: string): string {
+  return "{\"ok\":false,\"error\":{\"kind\":\"PackageError\",\"message\":" + q(message) + "},\"logs\":[]}";
+}
+
+// Resolve every install("name@version") in a program into package source and append the package
+// functions. A cache miss fetches through this host, never through the sandbox.
+fn prepare_source(source: string, opt: InstallOptions): string {
+  const specs = install_specs(source);
+  if (specs.length == 0) {
+    return source;
+  }
+  const pkgs: Package[] = [];
+  let i = 0;
+  while (i < specs.length) {
+    pkgs.push(load_package(specs[i], opt));
+    i = i + 1;
+  }
+  return compose_source(source, pkgs);
+}
+
+fn render_package(p: Package): string {
+  let s = "{\"ok\":true";
+  s = s + ",\"name\":" + q(p.name);
+  s = s + ",\"version\":" + q(p.version);
+  s = s + ",\"integrity\":" + q(p.integrity);
+  s = s + ",\"entry\":" + q(p.entry);
+  s = s + ",\"cached\":" + (p.cached ? "true" : "false");
+  s = s + ",\"cache\":" + q(p.cache_path);
+  s = s + "}";
+  return s;
 }
 
 fn main(): void {
@@ -142,6 +183,9 @@ fn main(): void {
   let sourcePath = "";
   let inline = "";
   let hasInline = false;
+  let registry = "";
+  let cacheDir = "";
+  let offline = false;
   while (i < args.length) {
     const a = args[i];
     if (a == "--answer") {
@@ -153,6 +197,21 @@ fn main(): void {
     if (a == "--suspend-to") {
       statePath = args[i + 1];
       i = i + 2;
+      continue;
+    }
+    if (a == "--registry") {
+      registry = args[i + 1];
+      i = i + 2;
+      continue;
+    }
+    if (a == "--cache") {
+      cacheDir = args[i + 1];
+      i = i + 2;
+      continue;
+    }
+    if (a == "--offline") {
+      offline = true;
+      i = i + 1;
       continue;
     }
     if (sourcePath == "" && !hasInline) {
@@ -174,6 +233,26 @@ fn main(): void {
       usage();
       return;
     }
+    const opt = default_options();
+    if (registry != "") {
+      opt.registry = registry;
+    }
+    if (cacheDir != "") {
+      opt.cache_root = cacheDir;
+    }
+    if (offline) {
+      opt.offline = true;
+    }
+    try {
+      source = prepare_source(source, opt);
+    } catch (e) {
+      if (e is PackageIssue) {
+        println(package_error((e as PackageIssue).message));
+        os.exit(1);
+        return;
+      }
+      throw e;
+    }
     const prog = make(demo_hosts());
     const result = execute(prog, source);
     const ok = result.get("ok");
@@ -191,6 +270,35 @@ fn main(): void {
       return;
     }
     println(render_result(result));
+    return;
+  }
+  if (command == "install") {
+    if (sourcePath == "") {
+      usage();
+      os.exit(1);
+      return;
+    }
+    const opt = default_options();
+    if (registry != "") {
+      opt.registry = registry;
+    }
+    if (cacheDir != "") {
+      opt.cache_root = cacheDir;
+    }
+    if (offline) {
+      opt.offline = true;
+    }
+    try {
+      const p = load_package(sourcePath, opt);
+      println(render_package(p));
+    } catch (e) {
+      if (e is PackageIssue) {
+        println(package_error((e as PackageIssue).message));
+        os.exit(1);
+        return;
+      }
+      throw e;
+    }
     return;
   }
   if (command == "resume") {
