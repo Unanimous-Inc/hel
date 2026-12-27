@@ -1,0 +1,89 @@
+// The range grammar the resolver decides with: exact versions, caret, tilde, x-ranges,
+// comparators, hyphen ranges and alternatives, with npm's prerelease rule.
+import { parse_version, parse_range, range_ok, compare_versions, version_text } from "../src/semver.tdm";
+
+fn hit(version: string, range: string): boolean {
+  const v = parse_version(version);
+  assert(v != null, "version parses: " + version);
+  const rs = parse_range(range);
+  assert(rs != null, "range parses: " + range);
+  return range_ok(rs, v);
+}
+
+fn expect(version: string, range: string, want: boolean): void {
+  const got = hit(version, range);
+  assert(got == want, range + " on " + version + ": wanted " + (want ? "match" : "no match"));
+}
+
+// exact and plain
+expect("1.2.3", "1.2.3", true);
+expect("1.2.4", "1.2.3", false);
+expect("1.2.3", "=1.2.3", true);
+expect("1.2.3", "=1.2", true);
+expect("1.2.9", "=1.2.x", true);
+expect("1.3.0", "1.2.x", false);
+expect("2.0.0", "1", false);
+expect("1.9.9", "1", true);
+expect("1.2.3", "*", true);
+expect("1.2.3", "x", true);
+
+// caret
+expect("1.2.3", "^1.2.3", true);
+expect("1.9.9", "^1.2.3", true);
+expect("2.0.0", "^1.2.3", false);
+expect("1.2.2", "^1.2.3", false);
+expect("0.2.9", "^0.2.3", true);
+expect("0.3.0", "^0.2.3", false);
+expect("0.0.3", "^0.0.3", true);
+expect("0.0.4", "^0.0.3", false);
+expect("0.9.0", "^0", true);
+expect("1.0.0", "^0", false);
+
+// tilde
+expect("1.2.9", "~1.2.3", true);
+expect("1.3.0", "~1.2.3", false);
+expect("1.8.0", "~1", true);
+expect("2.0.0", "~1", false);
+
+// comparators
+expect("1.2.3", ">=1.2.3", true);
+expect("1.2.2", ">=1.2.3", false);
+expect("1.2.3", ">1.2.3", false);
+expect("1.2.4", ">1.2.3", true);
+expect("1.2.4", ">1.2", false);
+expect("1.3.0", ">1.2", true);
+expect("1.2.3", "<1.2.4", true);
+expect("1.2.4", "<1.2.4", false);
+expect("1.2.9", "<=1.2", true);
+expect("1.3.0", "<=1.2", false);
+expect("1.2.3", ">=1.0.0 <2.0.0", true);
+expect("2.0.0", ">=1.0.0 <2.0.0", false);
+expect("1.2.3", ">= 1.2.0 < 2.0.0", true);
+expect("1.2.3", ">=1.0.0, <2.0.0", true);
+
+// hyphen and alternatives
+expect("1.5.0", "1.2.3 - 2.3.4", true);
+expect("2.3.5", "1.2.3 - 2.3.4", false);
+expect("1.0.0", "^1.0.0 || ^2.0.0", true);
+expect("2.1.0", "^1.0.0 || ^2.0.0", true);
+expect("3.0.0", "^1.0.0 || ^2.0.0", false);
+
+// prereleases follow npm: only an alternative naming a prerelease on the same triple
+expect("1.2.3-beta.1", "^1.2.3", false);
+expect("1.2.3-beta.1", ">=1.2.3-beta.1 <1.3.0", true);
+expect("1.2.4-beta.1", ">=1.2.3-beta.1 <1.3.0", false);
+expect("2.0.0-rc.1", "^2.0.0-rc.1", true);
+
+// ordering
+const a = parse_version("1.2.3");
+const b = parse_version("1.2.3-beta");
+assert(compare_versions(a, b) == 1, "a release outranks its prerelease");
+const c = parse_version("1.10.0");
+assert(compare_versions(c, a) == 1, "1.10.0 > 1.2.3");
+assert(version_text(a) == "1.2.3", "version text");
+
+// a malformed range is null, not silently "any"
+assert(parse_range("not-a-range") == null, "garbage range is refused");
+assert(parse_range(">=1.2.3 <") == null, "dangling comparator is refused");
+
+println("semver ok");

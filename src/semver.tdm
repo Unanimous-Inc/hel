@@ -1,0 +1,510 @@
+// src/semver.tdm -- versions and ranges for the dependency resolver.
+//
+// A version is major.minor.patch with an optional prerelease. A range is one or more alternatives
+// separated by "||"; each alternative is a set of comparators that must all hold. The supported
+// ranges are the npm shapes that appear in real manifests: exact, ^, ~, x-ranges (1, 1.2, 1.2.x),
+// the comparison operators >= > <= < =, and hyphen ranges. Prerelease versions match only when the
+// alternative names a prerelease on the same major.minor.patch, as npm does.
+
+export class SemVer {
+  major: number = 0;
+  minor: number = 0;
+  patch: number = 0;
+  pre: string = "";
+  raw: string = "";
+}
+
+fn is_digits(text: string): boolean {
+  if (text.length == 0) {
+    return false;
+  }
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (!(ch >= "0" && ch <= "9")) {
+      return false;
+    }
+    i = i + 1;
+  }
+  return true;
+}
+
+fn strip_prefix(text: string): string {
+  let t = text.trim();
+  while (t.length > 0 && (t[0] == "v" || t[0] == "V" || t[0] == "=")) {
+    t = t.slice(1, t.length).trim();
+  }
+  return t;
+}
+
+export fn parse_version(text: string): any {
+  let t = strip_prefix(text);
+  if (t == "") {
+    return null;
+  }
+  const plus = t.indexOf("+");
+  if (plus >= 0) {
+    t = t.slice(0, plus);
+  }
+  let pre = "";
+  const dash = t.indexOf("-");
+  if (dash >= 0) {
+    pre = t.slice(dash + 1, t.length);
+    t = t.slice(0, dash);
+    if (pre == "") {
+      return null;
+    }
+  }
+  const parts = t.split(".");
+  if (parts.length != 3) {
+    return null;
+  }
+  if (!is_digits(parts[0]) || !is_digits(parts[1]) || !is_digits(parts[2])) {
+    return null;
+  }
+  const v = new SemVer();
+  v.major = Number(parts[0]);
+  v.minor = Number(parts[1]);
+  v.patch = Number(parts[2]);
+  v.pre = pre;
+  v.raw = text;
+  return v;
+}
+
+fn sign(n: number): number {
+  if (n < 0) {
+    return -1;
+  }
+  if (n > 0) {
+    return 1;
+  }
+  return 0;
+}
+
+fn compare_pre(a: string, b: string): number {
+  if (a == b) {
+    return 0;
+  }
+  if (a == "") {
+    return 1;
+  }
+  if (b == "") {
+    return -1;
+  }
+  const as = a.split(".");
+  const bs = b.split(".");
+  let n = as.length;
+  if (bs.length < n) {
+    n = bs.length;
+  }
+  let i = 0;
+  while (i < n) {
+    const x = as[i];
+    const y = bs[i];
+    if (x == y) {
+      i = i + 1;
+      continue;
+    }
+    const xn = is_digits(x);
+    const yn = is_digits(y);
+    if (xn && yn) {
+      return sign(Number(x) - Number(y));
+    }
+    if (xn) {
+      return -1;
+    }
+    if (yn) {
+      return 1;
+    }
+    if (x < y) {
+      return -1;
+    }
+    return 1;
+  }
+  return sign(as.length - bs.length);
+}
+
+export fn compare_versions(a: SemVer, b: SemVer): number {
+  if (a.major != b.major) {
+    return sign(a.major - b.major);
+  }
+  if (a.minor != b.minor) {
+    return sign(a.minor - b.minor);
+  }
+  if (a.patch != b.patch) {
+    return sign(a.patch - b.patch);
+  }
+  return compare_pre(a.pre, b.pre);
+}
+
+export fn version_text(v: SemVer): string {
+  let s = String(v.major) + "." + String(v.minor) + "." + String(v.patch);
+  if (v.pre != "") {
+    s = s + "-" + v.pre;
+  }
+  return s;
+}
+
+class Partial {
+  major: number = 0;
+  minor: number = 0;
+  patch: number = 0;
+  n: number = 0;
+  pre: string = "";
+}
+
+fn parse_partial(text: string): any {
+  let t = strip_prefix(text);
+  if (t == "") {
+    return null;
+  }
+  const plus = t.indexOf("+");
+  if (plus >= 0) {
+    t = t.slice(0, plus);
+  }
+  let pre = "";
+  const dash = t.indexOf("-");
+  if (dash >= 0) {
+    pre = t.slice(dash + 1, t.length);
+    t = t.slice(0, dash);
+    if (pre == "") {
+      return null;
+    }
+  }
+  const parts = t.split(".");
+  if (parts.length > 3) {
+    return null;
+  }
+  const p = new Partial();
+  const nums: number[] = [];
+  let i = 0;
+  while (i < parts.length) {
+    const token = parts[i];
+    if (token == "" || token == "x" || token == "X" || token == "*") {
+      break;
+    }
+    if (!is_digits(token)) {
+      return null;
+    }
+    nums.push(Number(token));
+    i = i + 1;
+  }
+  p.n = nums.length;
+  p.pre = pre;
+  if (nums.length > 0) {
+    p.major = nums[0];
+  }
+  if (nums.length > 1) {
+    p.minor = nums[1];
+  }
+  if (nums.length > 2) {
+    p.patch = nums[2];
+  } else if (pre != "") {
+    return null;
+  }
+  return p;
+}
+
+fn mk_version(major: number, minor: number, patch: number, pre: string): SemVer {
+  const v = new SemVer();
+  v.major = major;
+  v.minor = minor;
+  v.patch = patch;
+  v.pre = pre;
+  v.raw = version_text(v);
+  return v;
+}
+
+export class Comp {
+  op: string = "";
+  v: any = null;
+}
+
+fn mk_comp(op: string, major: number, minor: number, patch: number, pre: string): Comp {
+  const c = new Comp();
+  c.op = op;
+  c.v = mk_version(major, minor, patch, pre);
+  return c;
+}
+
+export class RangeSet {
+  alts: any[] = [];
+  raw: string = "";
+}
+
+fn lower_of(p: Partial): SemVer {
+  return mk_version(p.major, p.minor, p.patch, p.pre);
+}
+
+fn push_comp(alt: any[], op: string, major: number, minor: number, patch: number, pre: string): void {
+  alt.push(mk_comp(op, major, minor, patch, pre));
+}
+
+fn expand_plain(alt: any[], p: Partial): void {
+  if (p.n == 0) {
+    return;
+  }
+  if (p.n == 3) {
+    push_comp(alt, "=", p.major, p.minor, p.patch, p.pre);
+    return;
+  }
+  if (p.n == 2) {
+    push_comp(alt, ">=", p.major, p.minor, 0, p.pre);
+    push_comp(alt, "<", p.major, p.minor + 1, 0, "");
+    return;
+  }
+  push_comp(alt, ">=", p.major, 0, 0, p.pre);
+  push_comp(alt, "<", p.major + 1, 0, 0, "");
+}
+
+fn expand_caret(alt: any[], p: Partial): void {
+  if (p.n == 0) {
+    return;
+  }
+  const lo = lower_of(p);
+  push_comp(alt, ">=", lo.major, lo.minor, lo.patch, lo.pre);
+  if (lo.major > 0) {
+    push_comp(alt, "<", lo.major + 1, 0, 0, "");
+  } else if (lo.minor > 0) {
+    push_comp(alt, "<", 0, lo.minor + 1, 0, "");
+  } else if (p.n == 3) {
+    push_comp(alt, "<", 0, 0, lo.patch + 1, "");
+  } else if (p.n == 2) {
+    push_comp(alt, "<", 0, 1, 0, "");
+  } else {
+    push_comp(alt, "<", 1, 0, 0, "");
+  }
+}
+
+fn expand_tilde(alt: any[], p: Partial): void {
+  if (p.n == 0) {
+    return;
+  }
+  const lo = lower_of(p);
+  push_comp(alt, ">=", lo.major, lo.minor, lo.patch, lo.pre);
+  if (p.n >= 2) {
+    push_comp(alt, "<", lo.major, lo.minor + 1, 0, "");
+  } else {
+    push_comp(alt, "<", lo.major + 1, 0, 0, "");
+  }
+}
+
+fn expand_op(alt: any[], op: string, p: Partial): void {
+  if (p.n == 0) {
+    return;
+  }
+  if (op == "^") {
+    expand_caret(alt, p);
+    return;
+  }
+  if (op == "~") {
+    expand_tilde(alt, p);
+    return;
+  }
+  if (op == "=" || op == "") {
+    expand_plain(alt, p);
+    return;
+  }
+  if (op == ">=") {
+    push_comp(alt, ">=", p.major, p.minor, p.patch, p.pre);
+    return;
+  }
+  if (op == ">") {
+    if (p.n == 3) {
+      push_comp(alt, ">", p.major, p.minor, p.patch, p.pre);
+    } else if (p.n == 2) {
+      push_comp(alt, ">=", p.major, p.minor + 1, 0, "");
+    } else {
+      push_comp(alt, ">=", p.major + 1, 0, 0, "");
+    }
+    return;
+  }
+  if (op == "<") {
+    push_comp(alt, "<", p.major, p.minor, p.patch, p.pre);
+    return;
+  }
+  if (op == "<=") {
+    if (p.n == 3) {
+      push_comp(alt, "<=", p.major, p.minor, p.patch, p.pre);
+    } else if (p.n == 2) {
+      push_comp(alt, "<", p.major, p.minor + 1, 0, "");
+    } else {
+      push_comp(alt, "<", p.major + 1, 0, 0, "");
+    }
+    return;
+  }
+}
+
+fn tokenize_alt(text: string): string[] {
+  const out: string[] = [];
+  let parts = text.split(" ");
+  let i = 0;
+  while (i < parts.length) {
+    let piece = parts[i].trim();
+    // A comparator can be written without a space after it, but ">= 1.2.3" is also common.
+    if (piece == ">=" || piece == "<=" || piece == ">" || piece == "<" || piece == "=" ||
+        piece == "^" || piece == "~") {
+      if (i + 1 < parts.length) {
+        piece = piece + parts[i + 1].trim();
+        i = i + 1;
+      }
+    }
+    if (piece != "") {
+      out.push(piece);
+    }
+    i = i + 1;
+  }
+  return out;
+}
+
+fn comp_op(token: string): string {
+  if (token.length >= 2) {
+    const two = token.slice(0, 2);
+    if (two == ">=" || two == "<=") {
+      return two;
+    }
+  }
+  if (token.length >= 1) {
+    const one = token.slice(0, 1);
+    if (one == ">" || one == "<" || one == "=" || one == "^" || one == "~") {
+      return one;
+    }
+  }
+  return "";
+}
+
+fn parse_alt(text: string, whole: string): any {
+  let trimmed = text.trim();
+  const alt: any[] = [];
+  if (trimmed == "" || trimmed == "*" || trimmed == "x" || trimmed == "X") {
+    return alt;
+  }
+  // A hyphen range: "1.2.3 - 2.3.4".
+  const hyphen = trimmed.indexOf(" - ");
+  if (hyphen >= 0 && trimmed.indexOf("||") < 0) {
+    const lo_text = trimmed.slice(0, hyphen).trim();
+    const hi_text = trimmed.slice(hyphen + 3, trimmed.length).trim();
+    const lo = parse_partial(lo_text);
+    const hi = parse_partial(hi_text);
+    if (lo == null || hi == null) {
+      return null;
+    }
+    if (lo.n > 0) {
+      push_comp(alt, ">=", lo.major, lo.minor, lo.patch, lo.pre);
+    }
+    if (hi.n == 3) {
+      push_comp(alt, "<=", hi.major, hi.minor, hi.patch, hi.pre);
+    } else if (hi.n == 2) {
+      push_comp(alt, "<", hi.major, hi.minor + 1, 0, "");
+    } else if (hi.n == 1) {
+      push_comp(alt, "<", hi.major + 1, 0, 0, "");
+    }
+    return alt;
+  }
+  const tokens = tokenize_alt(trimmed);
+  let i = 0;
+  while (i < tokens.length) {
+    const token = tokens[i];
+    const op = comp_op(token);
+    let rest = token;
+    if (op != "") {
+      rest = token.slice(op.length, token.length);
+    }
+    if (rest == "" || rest == "*" || rest == "x" || rest == "X") {
+      if (op == "" || rest == "*" || rest == "x" || rest == "X") {
+        i = i + 1;
+        continue;
+      }
+    }
+    const p = parse_partial(rest);
+    if (p == null) {
+      return null;
+    }
+    expand_op(alt, op, p as Partial);
+    i = i + 1;
+  }
+  return alt;
+}
+
+export fn parse_range(text: string): any {
+  const whole = text.trim();
+  if (whole == "") {
+    const rs = new RangeSet();
+    rs.raw = text;
+    rs.alts.push([]);
+    return rs;
+  }
+  const cleaned = whole.split(",").join(" ");
+  const groups = cleaned.split("||");
+  const rs = new RangeSet();
+  rs.raw = text;
+  let i = 0;
+  while (i < groups.length) {
+    const alt = parse_alt(groups[i], whole);
+    if (alt == null) {
+      return null;
+    }
+    rs.alts.push(alt);
+    i = i + 1;
+  }
+  if (rs.alts.length == 0) {
+    rs.alts.push([]);
+  }
+  return rs;
+}
+
+fn comp_holds(v: SemVer, c: Comp): boolean {
+  const d = compare_versions(v, c.v);
+  if (c.op == "=") {
+    return d == 0;
+  }
+  if (c.op == ">=") {
+    return d >= 0;
+  }
+  if (c.op == ">") {
+    return d > 0;
+  }
+  if (c.op == "<=") {
+    return d <= 0;
+  }
+  if (c.op == "<") {
+    return d < 0;
+  }
+  return false;
+}
+
+fn same_triple(a: SemVer, b: SemVer): boolean {
+  return a.major == b.major && a.minor == b.minor && a.patch == b.patch;
+}
+
+export fn range_ok(rs: RangeSet, v: SemVer): boolean {
+  let i = 0;
+  while (i < rs.alts.length) {
+    const alt = rs.alts[i];
+    let holds = true;
+    let j = 0;
+    while (j < alt.length) {
+      if (!comp_holds(v, alt[j])) {
+        holds = false;
+        break;
+      }
+      j = j + 1;
+    }
+    if (holds) {
+      if (v.pre == "") {
+        return true;
+      }
+      // A prerelease matches only an alternative that names a prerelease with the same triple.
+      j = 0;
+      while (j < alt.length) {
+        const cv = alt[j].v;
+        if (cv.pre != "" && same_triple(cv, v)) {
+          return true;
+        }
+        j = j + 1;
+      }
+    }
+    i = i + 1;
+  }
+  return false;
+}
