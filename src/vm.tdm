@@ -347,6 +347,9 @@ export fn set_index(rt: Rt, obj: any, key: any, value: any): void {
 // clears the slot (a hole reads as undefined), an array's length cannot be deleted, and a
 // non-object receiver has no own properties to remove.
 fn delete_prop(rt: Rt, obj: any, key: any): boolean {
+  if (obj === null || obj === undefined) {
+    throw new JsThrow(make_error(rt.heap, "TypeError", "Cannot convert undefined or null to object"));
+  }
   if (obj is HObj) {
     const o = obj as HObj;
     const k = to_string(rt.heap, key);
