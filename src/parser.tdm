@@ -798,6 +798,34 @@ class Parser {
     return e;
   }
 
+  // A template literal is a list of cooked chunks and the expressions between them, in source
+  // order: [chunk, expr, chunk, expr, ..., chunk].
+  template_literal(): Node {
+    const head = this.next();
+    const n = mk("template", head.line, head.col);
+    n.list.push(head.v as string);
+    while (true) {
+      const next = this.peek();
+      if (next.t == "tpl_middle" || next.t == "tpl_tail") {
+        throw new SyntaxIssue("Template literal interpolation is empty", next.line, next.col);
+      }
+      n.list.push(this.expression());
+      const sep = this.peek();
+      if (sep.t == "tpl_middle") {
+        this.next();
+        n.list.push(sep.v as string);
+        continue;
+      }
+      if (sep.t == "tpl_tail") {
+        this.next();
+        n.list.push(sep.v as string);
+        return n;
+      }
+      throw new SyntaxIssue("Unterminated template expression", sep.line, sep.col);
+    }
+    return n;
+  }
+
   arguments_rest(): any[] {
     const out: any[] = [];
     let first = true;
@@ -838,6 +866,9 @@ class Parser {
       const n = mk("str", tok.line, tok.col);
       n.s = tok.v as string;
       return n;
+    }
+    if (tok.t == "tpl_head") {
+      return this.template_literal();
     }
     if (tok.t == "punct") {
       const v = tok.v as string;
