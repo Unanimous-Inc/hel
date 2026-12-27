@@ -754,20 +754,25 @@ class Compiler {
 
   compile_try(node: Node): void {
     const ctx = new TryCtx();
+    ctx.hasFinally = node.c != null;
+    ctx.phase = "try";
     this.tries.push(ctx);
     const tryIdx = this.emit(OP_TRY, -1, -1, node.line);
     this.statement(node.a);
-    this.emit(OP_POP_HANDLER, null, null, node.line);
     let normalJump = -1;
     if (node.c != null) {
+      // The handler stays on the stack through the finally; OP_SET_COMPLETION stores the normal
+      // completion in it and OP_FINALLY_END pops it.
       this.emit(OP_SET_COMPLETION, "normal", null, node.line);
       normalJump = this.emit(OP_JMP, -1, null, node.line);
     } else {
+      this.emit(OP_POP_HANDLER, null, null, node.line);
       normalJump = this.emit(OP_JMP, -1, null, node.line);
     }
     let catchPc = -1;
     if (node.b != null) {
       catchPc = this.here();
+      ctx.phase = "catch";
       this.emit(OP_DECLARE, node.s == "" ? "$e" + String(catchPc) : node.s, null, node.line);
       if (node.s != "") {
         this.emit(OP_STORE, node.s, null, node.line);
@@ -790,6 +795,8 @@ class Compiler {
     let finallyPc = -1;
     if (node.c != null) {
       finallyPc = this.here();
+      ctx.finallyPc = finallyPc;
+      ctx.phase = "finally";
       this.cur.code[normalJump].a = finallyPc;
       this.statement(node.c);
       this.emit(OP_FINALLY_END, null, null, node.line);
