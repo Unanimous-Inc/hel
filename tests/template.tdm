@@ -39,4 +39,26 @@ check("return `a\\0b`;", "\"a\\u0000b\"", "a NUL escape cooks");
 check("return `\\\\`;", "\"\\\\\"", "an escaped backslash before the closing backtick");
 check("return `cost $5 and a}b and a{b`;", "\"cost $5 and a}b and a{b\"", "a dollar without a brace and braces in the chunk stay literal");
 
+// Nesting and the token stream inside an interpolation.
+check("const x = 2; return `outer ${`inner ${x}`}`;", "\"outer inner 2\"", "a template nests inside an interpolation");
+check("return `${ { a: 1 }.a }|${ { a: 1, b: 2 }.b }`;", "\"1|2\"", "braces inside an interpolation nest");
+check("return `${[1, 2, 3].map(x => x * 2).join(\",\")}`;", "\"2,4,6\"", "an arrow and a method call inside an interpolation");
+check("return `${1 /* } */ + 2}`;", "\"3\"", "a block comment inside an interpolation hides its brace");
+check("return `${1 // }\n + 2}`;", "\"3\"", "a line comment inside an interpolation hides its brace");
+check("return `${ \"}\" }`;", "\"}\"", "a string inside an interpolation hides its brace");
+check("return `${ { a: `b${1}` }.a }`;", "\"b1\"", "a template inside an object inside an interpolation");
+check("return `${ \"a\" + `b${1}` }`;", "\"ab1\"", "a nested template inside a binary expression");
+check("return `${(() => 7)()}`;", "\"7\"", "an immediately called arrow inside an interpolation");
+check("return `${typeof 1}|${typeof \"a\"}`;", "\"number|string\"", "typeof inside an interpolation");
+check("const n = 3; return `${n > 2 ? \"big\" : \"small\"}`;", "\"big\"", "a conditional inside an interpolation");
+
+// Templates are ordinary string values.
+check("function greet(name) { return `hi ${name}`; } return greet(\"ada\");", "\"hi ada\"", "a template in a function body");
+check("return `hello`.length;", "5", "member access on a template");
+check("return `abc`.toUpperCase();", "\"ABC\"", "a method call on a template");
+check("return [`x${1}` === \"x1\", `a` + `b`];", "[true,\"ab\"]", "a template is an ordinary string value");
+check("let out = \"\"; for (const x of [1, 2]) { out = out + `${x},`; } return out;", "\"1,2,\"", "a template inside a loop");
+check("return `a\n${1}\nb`;", "\"a\\n1\\nb\"", "a template with newlines around an interpolation");
+check("const o = { name: \"ada\" }; return `${o.name} is ${o[\"name\"]}`;", "\"ada is ada\"", "property and index access inside an interpolation");
+
 println("template ok");
