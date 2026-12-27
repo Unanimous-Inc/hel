@@ -1043,7 +1043,7 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
   if (name == "Array") {
     if (args.length == 1 && is_num(args[0])) {
       const n = to_number(rt.heap, args[0]);
-      if (n < 0 || Math.floor(n) != n) {
+      if (!valid_array_length(n)) {
         fail(rt, "RangeError", "Invalid array length");
       }
       const arr = new_array(rt.heap);
