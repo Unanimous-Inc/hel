@@ -1,0 +1,72 @@
+// try/catch/finally completions: a return, break, continue or throw that leaves a try or catch
+// runs the finally first, nested finallys keep their own pending completion, and a throw that
+// leaves a frame is caught by the caller's handlers.
+import { make, execute } from "../src/index.tdm";
+
+fn check(source: string, expected: string, label: string): void {
+  const r = execute(make(new Map()), source);
+  assert(r.get("ok") === true, label + " ran: " + String(r.get("error")));
+  assert(r.get("value") === expected, label + ": " + String(r.get("value")));
+}
+
+fn fails(source: string, kind: string, label: string): void {
+  const r = execute(make(new Map()), source);
+  assert(r.get("ok") === false, label + " must fail");
+  assert(r.get("error").get("kind") === kind, label + " fails as " + kind + ": " + String(r.get("error").get("kind")));
+}
+
+// return through finally.
+check("let log = \"\"; function f() { try { return \"ret\"; } finally { log = log + \"fin\"; } } return [f(), log];", "[\"ret\",\"fin\"]", "return in a try body runs the finally");
+check("let log = \"\"; function f() { try { throw 1; } catch (e) { return \"ret\"; } finally { log = log + \"fin\"; } } return [f(), log];", "[\"ret\",\"fin\"]", "return in a catch body runs the finally");
+check("function f() { try { throw 1; } catch (e) { return 1; } finally { return 2; } } return f();", "2", "a return in the finally overrides a return in the catch");
+check("function f() { try { return 1; } finally { return 2; } } return f();", "2", "a return in the finally overrides a return in the try");
+check("function f() { try { throw 1; } finally { return 2; } } return f();", "2", "a return in the finally overrides a throw");
+check("let log = \"\"; function f() { try { return 1; } finally { try { throw 2; } catch (e) { log = log + \"c\"; } } } return [f(), log];", "[1,\"c\"]", "a throw caught inside the finally keeps the pending return");
+check("let log = \"\"; try { try { throw 1; } finally { try { throw 2; } catch (e) { log = log + \"c\"; } } } catch (e) { return [e, log]; }", "[1,\"c\"]", "a throw caught inside the finally keeps the pending throw");
+
+// break and continue through finally.
+check("let log = \"\"; for (let i = 0; i < 3; i++) { try { if (i == 1) { break; } log = log + i; } finally { log = log + \"f\"; } } return log;", "\"0ff\"", "break in a try body runs the finally");
+check("let log = \"\"; for (let i = 0; i < 3; i++) { try { throw i; } catch (e) { if (i == 1) { break; } log = log + i; } finally { log = log + \"f\"; } } return log;", "\"0ff\"", "break in a catch body runs the finally");
+check("const seen = []; for (let i = 0; i < 3; i++) { try { if (i == 1) { continue; } } finally { seen.push(i); } } return seen;", "[0,1,2]", "continue in a try body runs the finally once");
+check("const seen = []; for (let i = 0; i < 3; i++) { try { throw i; } catch (e) { if (i == 1) { continue; } } finally { seen.push(i); } } return seen;", "[0,1,2]", "continue in a catch body runs the finally once");
+check("let log = \"\"; for (let i = 0; i < 3; i++) { try { log = log + i; if (i == 1) { break; } } finally { if (i == 1) { continue; } log = log + \"f\"; } } return log;", "\"0f12f\"", "continue in the finally overrides a break");
+check("function f() { for (let i = 0; i < 3; i++) { try { return \"ret\"; } finally { if (i == 0) { break; } } } return \"after\"; } return f();", "\"after\"", "break in the finally overrides a return");
+check("let log = \"\"; for (let i = 0; i < 1; i++) { try { try { break; } finally { log = log + \"i\"; } } finally { log = log + \"o\"; } } return log;", "\"io\"", "nested finallys run inner then outer on break");
+check("let log = \"\"; try { for (let i = 0; i < 3; i++) { try { if (i == 1) { break; } log = log + i; } finally { log = log + \"f\"; } } log = log + \"after\"; } finally { log = log + \"o\"; } return log;", "\"0ffaftero\"", "a break inside a loop inside a try does not run the enclosing finally");
+
+// throw through finally and across frames.
+check("let log = \"\"; try { try { throw 1; } finally { log = log + \"f\"; } } catch (e) { return [e, log]; }", "[1,\"f\"]", "a throw in a try body runs the finally and reaches the enclosing catch");
+check("let log = \"\"; try { try { throw 1; } catch (e) { throw 2; } finally { log = log + \"f\"; } } catch (e) { return [e, log]; }", "[2,\"f\"]", "a throw in a catch body runs the finally and reaches the enclosing catch");
+check("let log = \"\"; function f() { try { throw 1; } finally { log = log + \"f\"; } } try { f(); } catch (e) { return [e, log]; }", "[1,\"f\"]", "a throw through a finally in a callee reaches the caller's catch");
+check("let log = \"\"; function f() { try { throw 1; } catch (e) { throw 2; } finally { log = log + \"f\"; } } try { f(); } catch (e) { return [e, log]; }", "[2,\"f\"]", "a throw from a catch through a finally in a callee reaches the caller's catch");
+check("function f() { try { return 1; } finally { throw 2; } } try { f(); } catch (e) { return e; }", "2", "a throw in the finally overrides a return and reaches the caller's catch");
+check("let log = \"\"; try { try { return 1; } finally { log = log + \"f\"; throw 2; } } catch (e) { return [e, log]; }", "[2,\"f\"]", "a throw in the finally overrides a return and reaches the same-frame catch");
+check("function f() { throw 1; } try { f(); } catch (e) { return e; }", "1", "a throw in a callee reaches the caller's catch");
+check("function f() { throw new RangeError(\"deep\"); } try { f(); } catch (e) { return e.name + \":\" + e.message; }", "\"RangeError:deep\"", "a callee's error keeps its name and message in the caller's catch");
+check("function g() { throw 3; } function f() { return g(); } try { f(); } catch (e) { return e; }", "3", "a throw unwinds two frames to the caller's catch");
+check("function f() { try { throw 1; } finally { log = log + \"f\"; } } let log = \"\"; try { f(); } catch (e) { return [e, log]; }", "[1,\"f\"]", "a callee's finally runs before the caller's catch");
+check("function f() { try { throw 1; } finally { log = log + \"f\"; } } let log = \"\"; try { try { f(); } catch (e) { throw e + 1; } } catch (e) { return [e, log]; }", "[2,\"f\"]", "a rethrow from a caller's catch reaches an outer catch");
+
+// nested finallys keep their own pending completion.
+check("let log = \"\"; function f() { try { return 1; } finally { try { log = log + \"x\"; } finally { log = log + \"i\"; } } } return [f(), log];", "[1,\"xi\"]", "a nested finally inside a finally keeps the pending return");
+check("let log = \"\"; try { try { throw 1; } finally { try { log = log + \"x\"; } finally { log = log + \"i\"; } } } catch (e) { return [e, log]; }", "[1,\"xi\"]", "a nested finally inside a finally keeps the pending throw");
+check("let log = \"\"; function f() { try { return 1; } finally { try { throw 2; } catch (e) { log = log + \"c\"; } finally { log = log + \"i\"; } } } return [f(), log];", "[1,\"ci\"]", "a nested try/catch/finally inside a finally keeps the pending return");
+check("let log = \"\"; function f() { try { try { return 1; } finally { log = log + \"i\"; } } finally { log = log + \"o\"; } } return [f(), log];", "[1,\"io\"]", "nested finallys run inner then outer on return");
+check("let log = \"\"; function f() { try { try { return 1; } finally { return 2; } } finally { log = log + \"o\"; } } return [f(), log];", "[2,\"o\"]", "a return in an inner finally still runs the outer finally");
+check("let log = \"\"; function f() { try { try { throw 1; } finally { throw 2; } } finally { log = log + \"o\"; } } try { f(); } catch (e) { return [e, log]; }", "[2,\"o\"]", "a throw in an inner finally still runs the outer finally");
+
+// handlers do not leak when a loop is left through a try or catch.
+fails("for (let i = 0; i < 1; i++) { try { break; } catch (e) { return \"caught\"; } } throw 1;", "Uncaught", "break out of a try/catch does not leave its catch handler behind");
+fails("for (let i = 0; i < 2; i++) { try { if (i == 0) { continue; } } catch (e) { return \"caught\"; } } throw 1;", "Uncaught", "continue out of a try/catch does not leave its catch handler behind");
+check("let log = \"\"; try { for (let i = 0; i < 1; i++) { try { break; } catch (e) { log = log + \"c\"; } } log = log + \"after\"; } finally { log = log + \"o\"; } return log;", "\"aftero\"", "a break out of a try/catch inside a try keeps the enclosing finally for the end");
+check("let log = \"\"; for (let i = 0; i < 3; i++) { try { if (i == 1) { break; } log = log + i; } catch (e) { log = log + \"c\"; } } return log;", "\"0\"", "a break out of a try/catch leaves the loop");
+check("let log = \"\"; function f() { for (let i = 0; i < 3; i++) { try { return \"ret\"; } catch (e) { return \"caught\"; } } return \"after\"; } return f();", "\"ret\"", "a return out of a try/catch leaves the function");
+check("let log = \"\"; for (let i = 0; i < 2; i++) { try { if (i == 0) { throw \"x\"; } } catch (e) { log = log + e; } } return log;", "\"x\"", "a throw caught inside a loop keeps the loop running");
+
+// finally around switch and loops.
+check("let log = \"\"; function f(x) { switch (x) { case 1: try { return \"ret\"; } finally { log = log + \"f\"; } } return \"after\"; } return [f(1), log];", "[\"ret\",\"f\"]", "return in a try inside a switch runs the finally");
+check("let log = \"\"; function f(x) { switch (x) { case 1: try { throw 1; } catch (e) { return \"ret\"; } finally { log = log + \"f\"; } } return \"after\"; } return [f(1), log];", "[\"ret\",\"f\"]", "return in a catch inside a switch runs the finally");
+check("let log = \"\"; for (let i = 0; i < 3; i++) { try { if (i == 1) { continue; } log = log + i; } finally { log = log + \"f\"; } } return log;", "\"0ff2f\"", "continue in a try body runs the finally");
+check("let log = \"\"; for (const x of [1, 2, 3]) { try { if (x == 2) { break; } log = log + x; } finally { log = log + \"f\"; } } return log;", "\"1ff\"", "break in a for-of try body runs the finally");
+check("let log = \"\"; for (const x of [1, 2, 3]) { try { if (x == 2) { continue; } log = log + x; } finally { log = log + \"f\"; } } return log;", "\"1ff3f\"", "continue in a for-of try body runs the finally");
+println("try finally ok");

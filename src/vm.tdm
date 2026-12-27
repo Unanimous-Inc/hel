@@ -19,6 +19,7 @@ export class Completion {
   type: string = "normal";
   value: any = null;
   target: number = 0;
+  depth: number = 0;
 }
 
 export class Frame {
@@ -29,7 +30,6 @@ export class Frame {
   thisVal: any = null;
   handlers: any[] = [];
   args: any[] = [];
-  completion: any = null;
   ctorSlot: boolean = false;
 }
 
@@ -402,20 +402,54 @@ fn pop(rt: Rt, f: Frame): any {
   return f.stack.pop();
 }
 
+// A handler stays on the frame's handler stack through its finally body and carries the completion
+// that entered it, so nested finallys each keep their own pending completion.
+fn enter_finally(f: Frame, h: any, completion: any): void {
+  h.set("state", "finally");
+  h.set("completion", completion);
+  f.pc = h.get("finally");
+  const depth = h.get("depth");
+  while (f.stack.length > depth) {
+    f.stack.pop();
+  }
+}
+
 fn finish(rt: Rt, f: Frame, completion: any): number {
-  // A return, throw or jump that leaves this frame first runs every finally block still open.
-  while (f.handlers.length > 0) {
-    const h = f.handlers.pop();
-    const fin = h.get("finally");
-    if (fin >= 0) {
-      f.completion = completion;
-      f.pc = fin;
-      const depth = h.get("depth");
-      while (f.stack.length > depth) {
-        f.stack.pop();
+  if (completion.type == "throw") {
+    throw_value(rt, f, completion.value);
+    return 0;
+  }
+  if (completion.type == "jump") {
+    // A jump (break/continue) only runs the finallys of tries inside the loop it leaves; the
+    // handlers of tries that enclose the loop stay on the stack.
+    const keep = completion.depth;
+    while (f.handlers.length > keep) {
+      const h = f.handlers[f.handlers.length - 1];
+      if (h.get("state") == "finally") {
+        f.handlers.pop();
+        continue;
       }
+      if (h.get("finally") >= 0) {
+        enter_finally(f, h, completion);
+        return 0;
+      }
+      f.handlers.pop();
+    }
+    f.pc = completion.target;
+    return 0;
+  }
+  // A return that leaves this frame first runs every finally block still open.
+  while (f.handlers.length > 0) {
+    const h = f.handlers[f.handlers.length - 1];
+    if (h.get("state") == "finally") {
+      f.handlers.pop();
+      continue;
+    }
+    if (h.get("finally") >= 0) {
+      enter_finally(f, h, completion);
       return 0;
     }
+    f.handlers.pop();
   }
   if (completion.type == "return") {
     const value = completion.value;
@@ -440,35 +474,44 @@ fn finish(rt: Rt, f: Frame, completion: any): number {
     }
     return 0;
   }
-  if (completion.type == "jump") {
-    f.pc = completion.target;
-    return 0;
-  }
-  // A throw with no handler left leaves the run.
   throw new JsThrow(completion.value);
 }
 
 fn throw_value(rt: Rt, f: Frame, value: any): number {
   while (f.handlers.length > 0) {
-    const h = f.handlers.pop();
-    const depth = h.get("depth");
-    while (f.stack.length > depth) {
-      f.stack.pop();
+    const h = f.handlers[f.handlers.length - 1];
+    if (h.get("state") == "finally") {
+      f.handlers.pop();
+      continue;
     }
     const catcher = h.get("catch");
     if (catcher >= 0) {
+      f.handlers.pop();
+      if (h.get("finally") >= 0) {
+        // The catch body still has a finally to run, so the handler stays on the stack with its
+        // catch arm spent.
+        h.set("catch", -1);
+        f.handlers.push(h);
+      }
+      const depth = h.get("depth");
+      while (f.stack.length > depth) {
+        f.stack.pop();
+      }
       f.stack.push(value);
       f.pc = catcher;
       return 0;
     }
-    const fin = h.get("finally");
-    if (fin >= 0) {
+    if (h.get("finally") >= 0) {
       const c = new Completion();
       c.type = "throw";
       c.value = value;
-      f.completion = c;
-      f.pc = fin;
+      enter_finally(f, h, c);
       return 0;
+    }
+    f.handlers.pop();
+    const depth = h.get("depth");
+    while (f.stack.length > depth) {
+      f.stack.pop();
     }
   }
   throw new JsThrow(value);
@@ -488,8 +531,25 @@ export fn run(rt: Rt): number {
     } catch (e) {
       if (e is JsThrow) {
         const thrown = e as JsThrow;
-        throw_value(rt, f, thrown.value);
-        continue;
+        let caught = false;
+        while (rt.frames.length > rt.baseLevel) {
+          const cur = rt.frames[rt.frames.length - 1];
+          try {
+            throw_value(rt, cur, thrown.value);
+            caught = true;
+            break;
+          } catch (e2) {
+            if (e2 is JsThrow) {
+              rt.frames.pop();
+              continue;
+            }
+            throw e2;
+          }
+        }
+        if (caught) {
+          continue;
+        }
+        throw thrown;
       }
       throw e;
     }
@@ -868,6 +928,8 @@ fn run_frame(rt: Rt, f: Frame): number {
       h.set("catch", ins.a);
       h.set("finally", ins.b);
       h.set("depth", f.stack.length);
+      h.set("state", "try");
+      h.set("completion", null);
       f.handlers.push(h);
       return 0;
     }
@@ -882,21 +944,22 @@ fn run_frame(rt: Rt, f: Frame): number {
         c.value = pop(rt, f);
       } else if (c.type == "jump") {
         c.target = ins.b as number;
+        c.depth = ins.c as number;
       }
-      f.completion = c;
+      if (f.handlers.length > 0) {
+        const h = f.handlers[f.handlers.length - 1];
+        h.set("state", "finally");
+        h.set("completion", c);
+      }
       return 0;
     }
     if (opcode == op.OP_FINALLY_END) {
-      const c = f.completion;
-      f.completion = null;
-      if (c == null) {
-        return 0;
+      let c: any = null;
+      if (f.handlers.length > 0) {
+        const h = f.handlers.pop();
+        c = h.get("completion");
       }
-      if (c.type == "normal") {
-        return 0;
-      }
-      if (c.type == "jump") {
-        f.pc = c.target;
+      if (c == null || c.type == "normal") {
         return 0;
       }
       const r = finish(rt, f, c);

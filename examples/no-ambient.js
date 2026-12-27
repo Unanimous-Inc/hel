@@ -2,10 +2,6 @@
 // gives a program no file, no network, no process and no clock, so the failures below are the
 // capability being missing rather than a policy refusing it.
 const report = [];
-const doors = ["import", "fetch", "require", "process", "Date", "setTimeout", "WebSocket", "eval"];
-for (const door of doors) {
-  report.push(door + ":" + typeof door === "undefined" ? "absent" : "presents");
-}
 const attempts = [
   function () { return fetch("https://example.com"); },
   function () { return require("fs"); },
@@ -17,7 +13,7 @@ for (const attempt of attempts) {
     attempt();
     report.push("reached");
   } catch (e) {
-    report.push(e.kind);
+    report.push(e.name + ": " + e.message);
   }
 }
 return report;
