@@ -7,7 +7,7 @@
 import {
   HObj, Heap, JsThrow, new_object, new_array, new_env, make_error, is_callable, is_nullish, is_num,
   is_str, is_bool, truthy, to_number, to_string, js_typeof, strict_eq, same_value, same_value_zero,
-  loose_eq, to_int32, to_uint32, export_value, import_value,
+  loose_eq, to_int32, to_uint32, valid_array_length, export_value, import_value,
 } from "./value.tdm";
 import { Prog, Fn } from "./compile.tdm";
 import * as op from "./opcodes.tdm";
@@ -255,6 +255,9 @@ export fn set_prop(rt: Rt, obj: any, key: string, value: any): void {
     if (o.brand == "array") {
       if (key == "length") {
         const n = to_number(rt.heap, value);
+        if (!valid_array_length(n)) {
+          throw new JsThrow(make_error(rt.heap, "RangeError", "Invalid array length"));
+        }
         let i = 0;
         while (i < n) {
           if (i >= o.items.length) {
