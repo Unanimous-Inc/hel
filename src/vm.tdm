@@ -7,7 +7,7 @@
 import {
   HObj, Heap, JsThrow, new_object, new_array, new_env, make_error, is_callable, is_nullish, is_num,
   is_str, is_bool, truthy, to_number, to_string, js_typeof, strict_eq, same_value, same_value_zero,
-  loose_eq, to_int32, to_uint32, export_value, import_value,
+  loose_eq, to_int32, to_uint32, valid_array_length, export_value, import_value,
 } from "./value.tdm";
 import { Prog, Fn } from "./compile.tdm";
 import * as op from "./opcodes.tdm";
@@ -255,6 +255,9 @@ export fn set_prop(rt: Rt, obj: any, key: string, value: any): void {
     if (o.brand == "array") {
       if (key == "length") {
         const n = to_number(rt.heap, value);
+        if (!valid_array_length(n)) {
+          throw new JsThrow(make_error(rt.heap, "RangeError", "Invalid array length"));
+        }
         let i = 0;
         while (i < n) {
           if (i >= o.items.length) {
@@ -305,7 +308,7 @@ export fn get_index(rt: Rt, obj: any, key: any): any {
         if (n >= 0 && n < o.items.length) {
           return o.items[n];
         }
-        return undefined;
+        return get_prop(rt, obj, to_string(rt.heap, key));
       }
     }
     return get_prop(rt, obj, to_string(rt.heap, key));
@@ -1306,15 +1309,27 @@ export fn invoke_sync(rt: Rt, callee: any, thisVal: any, args: any[]): any {
   const base = rt.frames.length;
   const savedBase = rt.baseLevel;
   rt.baseLevel = base;
-  call_value(rt, callee, thisVal, args);
+  try {
+    call_value(rt, callee, thisVal, args);
+  } catch (e) {
+    rt.baseLevel = savedBase;
+    throw e;
+  }
   if (rt.pending != null) {
+    rt.baseLevel = savedBase;
     throw new JsThrow(make_error(rt.heap, "TypeError", "a host call that suspends cannot run inside a built-in callback here"));
   }
   if (rt.frames.length == base) {
     rt.baseLevel = savedBase;
     return rt.native_value;
   }
-  const status = run(rt);
+  let status = 0;
+  try {
+    status = run(rt);
+  } catch (e) {
+    rt.baseLevel = savedBase;
+    throw e;
+  }
   rt.baseLevel = savedBase;
   if (status == RUN_SUSPENDED) {
     return undefined;

@@ -4,7 +4,7 @@
 import {
   HObj, Heap, JsThrow, new_object, new_array, make_error, is_callable, is_nullish, is_num, is_str,
   is_bool, truthy, to_number, to_string, js_typeof, strict_eq, same_value, same_value_zero, loose_eq, to_int32,
-  to_uint32, to_length, trim_space,
+  to_uint32, to_length, valid_array_length, trim_space,
 } from "./value.tdm";
 
 export fn is_index_key(key: string): boolean {
@@ -22,7 +22,7 @@ export fn is_index_key(key: string): boolean {
     }
     i = i + 1;
   }
-  return true;
+  return Number(key) <= 4294967294;
 }
 
 fn def(rt: any, obj: HObj, key: string, native: string): void {
@@ -670,6 +670,14 @@ fn length_of(rt: any, v: any): number {
   return 0;
 }
 
+// ArrayCreate refuses a length above 2^32 - 1 with a RangeError. Methods that size their result
+// array up front (map, slice, splice, Array.from) ask here before allocating or calling back.
+fn array_create_len(rt: any, n: number): void {
+  if (n > 4294967295) {
+    fail(rt, "RangeError", "Invalid array length");
+  }
+}
+
 fn get_el(rt: any, v: any, i: number): any {
   if (v is HObj) {
     const o = v as HObj;
@@ -712,6 +720,9 @@ fn set_length(rt: any, v: any, n: number): void {
   }
   const o = v as HObj;
   if (o.brand == "array") {
+    if (!valid_array_length(n)) {
+      fail(rt, "RangeError", "Invalid array length");
+    }
     if (n < o.items.length) {
       const trimmed: any[] = [];
       let j = 0;
@@ -1040,7 +1051,7 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
   if (name == "Array") {
     if (args.length == 1 && is_num(args[0])) {
       const n = to_number(rt.heap, args[0]);
-      if (n < 0 || Math.floor(n) != n) {
+      if (!valid_array_length(n)) {
         fail(rt, "RangeError", "Invalid array length");
       }
       const arr = new_array(rt.heap);
@@ -1088,6 +1099,7 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
         }
       } else {
         const len = length_of(rt, src);
+        array_create_len(rt, len);
         let i = 0;
         while (i < len) {
           out.items.push(get_el(rt, src, i));
@@ -1402,6 +1414,8 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
     const len = length_of(rt, recv);
     const start = args.length > 0 ? norm_index(to_number(rt.heap, args[0]), len) : 0;
     const end = args.length > 1 && args[1] !== undefined ? norm_index(to_number(rt.heap, args[1]), len) : len;
+    const count = end > start ? end - start : 0;
+    array_create_len(rt, count);
     const out = new_array(rt.heap);
     let i = start;
     while (i < end) {
@@ -1432,6 +1446,7 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
         count = len - start;
       }
     }
+    array_create_len(rt, count);
     const removed = new_array(rt.heap);
     let i = 0;
     while (i < count) {
@@ -1625,6 +1640,7 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
     const recv = receiver(rt, thisVal, "map");
     const cb = arg(args, 0);
     const len = length_of(rt, recv);
+    array_create_len(rt, len);
     const out = new_array(rt.heap);
     let i = 0;
     while (i < len) {
