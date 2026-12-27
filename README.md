@@ -186,9 +186,8 @@ script does not run.
 - The tarball's sha512 matches the registry's `dist.integrity`. A mismatch fails loudly,
   `integrity mismatch for name@version`, and caches nothing.
 
-The installed entry also has to fit hel's language subset (see [Language](#language)): classes,
-template literals and the other named boundaries are refused by the compiler at run time, not
-silently misread. There is no automatic install of packages the script references as bare names.
+The installed entry also has to fit hel's language subset (see [Language](#language)): classes
+and the other named boundaries are refused by the compiler at run time, not silently misread. There is no automatic install of packages the script references as bare names.
 
 **The cache** lives on the sandbox host at `~/.cache/hel/packages` (`--cache <dir>` or
 `HEL_PACKAGE_CACHE` overrides it). An entry is keyed by all three facts — name, version and the
@@ -260,16 +259,17 @@ Implemented: arithmetic, comparison, equality, bitwise and logical operators; `l
 `break`), `while`, `do`/`while`, `for`, `for`-`of`, `for`-`in`, `break`/`continue` with labels;
 functions, closures, recursion, default and rest parameters, arrows; object and array literals with
 spread; member and index access; `try`/`catch`/`finally`, `throw`; `typeof`, `void`, `delete`; `new`
-for the built-in constructors and a program's own functions; `await` at the host boundary; the
-string, array, number, object, Math and JSON methods listed in `src/builtins.tdm`. Array methods
-live on `Array.prototype` (itself an array) and accept any array-like receiver — an object with a
-`length` and indexed properties, or a string — so `Array.prototype.slice.call(arrayLike)` works.
+for the built-in constructors and a program's own functions; `await` at the host boundary; template
+literals with `${}` interpolation, nesting and escapes; the string, array, number, object, Math and
+JSON methods listed in `src/builtins.tdm`. Array methods live on `Array.prototype` (itself an array)
+and accept any array-like receiver — an object with a `length` and indexed properties, or a string —
+so `Array.prototype.slice.call(arrayLike)` works.
 
 Named boundaries — each a `SyntaxError` or a `ReferenceError` that names the construct, not a silent
-misparse: classes, generators, template literals, destructuring, regexp literals and `RegExp`,
-`Symbol`, `BigInt`, `Proxy`/`Reflect`, modules, `eval`, `with`, getters and setters, `arguments`,
-async function syntax (a suspending host call is the async boundary), optional catch binding, and
-per-iteration `let` bindings inside a loop whose closures capture the loop variable.
+misparse: classes, generators, destructuring, regexp literals and `RegExp`, `Symbol`, `BigInt`,
+`Proxy`/`Reflect`, modules, `eval`, `with`, getters and setters, `arguments`, async function syntax
+(a suspending host call is the async boundary), optional catch binding, and per-iteration `let`
+bindings inside a loop whose closures capture the loop variable.
 
 ## Layout
 

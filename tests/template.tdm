@@ -1,0 +1,76 @@
+// Template literals: cooked chunks, `${}` interpolations, escapes, nesting, and the shapes the
+// lexer and parser refuse by name.
+import { make, execute } from "../src/index.tdm";
+
+fn check(source: string, expected: string, label: string): void {
+  const r = execute(make(new Map()), source);
+  assert(r.get("ok") === true, label + " ran: " + String(r.get("error")));
+  assert(r.get("value") === expected, label + ": " + String(r.get("value")));
+}
+
+fn fails(source: string, kind: string, label: string): void {
+  const r = execute(make(new Map()), source);
+  assert(r.get("ok") === false, label + " must fail");
+  assert(r.get("error").get("kind") === kind, label + " fails as " + kind + ": " + String(r.get("error").get("kind")));
+}
+
+// Chunks and interpolations.
+check("return `hello`;", "\"hello\"", "a template with no substitution is a string");
+check("return ``;", "\"\"", "an empty template is the empty string");
+check("const n = 2; return `n=${n}`;", "\"n=2\"", "an interpolation is stringified");
+check("const a = 1; const b = 2; return `${a}+${b}=${a + b}`;", "\"1+2=3\"", "several interpolations and an expression");
+check("return `${1}${2}${3}`;", "\"123\"", "adjacent interpolations");
+check("return `${undefined},${null},${true},${false}`;", "\"undefined,null,true,false\"", "undefined, null and booleans stringify");
+check("return `${[1, 2, 3]}|${{ a: 1 }}|${[1, [2, 3]]}`;", "\"1,2,3|[object Object]|1,2,3\"", "arrays and objects use their string form");
+check("return `${-0}|${0}|${1 / 0}|${-1 / 0}|${0 / 0}`;", "\"0|0|Infinity|-Infinity|NaN\"", "numbers use the reference's number-to-string");
+check("return `${new Error(\"boom\")}`;", "\"Error: boom\"", "an error stringifies with its name and message");
+check("return `${ { a: 1 } }`;", "\"[object Object]\"", "an object literal at the end of an interpolation");
+check("return `${1}${ { a: 2 }.a }${3}`;", "\"123\"", "an object literal between two interpolations");
+
+// Escapes and line terminators.
+check("return `a\\nb\\tc`;", "\"a\\nb\\tc\"", "escape sequences cook");
+check("return `\\`\\${x}\\``;", "\"`${x}`\"", "an escaped backtick and an escaped dollar brace stay literal");
+check("return `a\\\nb`;", "\"ab\"", "a backslash before a newline continues the line");
+check("return `line1\nline2`;", "\"line1\\nline2\"", "a template spans lines");
+check("return `a\r\nb`;", "\"a\\nb\"", "CRLF in a template normalizes to LF");
+check("return `a\rb`;", "\"a\\nb\"", "a lone CR in a template normalizes to LF");
+check("return `\\x41\\u0042\\u{43}`;", "\"ABC\"", "hex and unicode escapes cook");
+check("return `a\\0b`;", "\"a\\u0000b\"", "a NUL escape cooks");
+check("return `\\\\`;", "\"\\\\\"", "an escaped backslash before the closing backtick");
+check("return `cost $5 and a}b and a{b`;", "\"cost $5 and a}b and a{b\"", "a dollar without a brace and braces in the chunk stay literal");
+
+// Nesting and the token stream inside an interpolation.
+check("const x = 2; return `outer ${`inner ${x}`}`;", "\"outer inner 2\"", "a template nests inside an interpolation");
+check("return `${ { a: 1 }.a }|${ { a: 1, b: 2 }.b }`;", "\"1|2\"", "braces inside an interpolation nest");
+check("return `${[1, 2, 3].map(x => x * 2).join(\",\")}`;", "\"2,4,6\"", "an arrow and a method call inside an interpolation");
+check("return `${1 /* } */ + 2}`;", "\"3\"", "a block comment inside an interpolation hides its brace");
+check("return `${1 // }\n + 2}`;", "\"3\"", "a line comment inside an interpolation hides its brace");
+check("return `${ \"}\" }`;", "\"}\"", "a string inside an interpolation hides its brace");
+check("return `${ { a: `b${1}` }.a }`;", "\"b1\"", "a template inside an object inside an interpolation");
+check("return `${ \"a\" + `b${1}` }`;", "\"ab1\"", "a nested template inside a binary expression");
+check("return `${(() => 7)()}`;", "\"7\"", "an immediately called arrow inside an interpolation");
+check("return `${typeof 1}|${typeof \"a\"}`;", "\"number|string\"", "typeof inside an interpolation");
+check("const n = 3; return `${n > 2 ? \"big\" : \"small\"}`;", "\"big\"", "a conditional inside an interpolation");
+
+// Templates are ordinary string values.
+check("function greet(name) { return `hi ${name}`; } return greet(\"ada\");", "\"hi ada\"", "a template in a function body");
+check("return `hello`.length;", "5", "member access on a template");
+check("return `abc`.toUpperCase();", "\"ABC\"", "a method call on a template");
+check("return [`x${1}` === \"x1\", `a` + `b`];", "[true,\"ab\"]", "a template is an ordinary string value");
+check("let out = \"\"; for (const x of [1, 2]) { out = out + `${x},`; } return out;", "\"1,2,\"", "a template inside a loop");
+check("return `a\n${1}\nb`;", "\"a\\n1\\nb\"", "a template with newlines around an interpolation");
+check("const o = { name: \"ada\" }; return `${o.name} is ${o[\"name\"]}`;", "\"ada is ada\"", "property and index access inside an interpolation");
+
+// Named refusals.
+fails("return `abc;", "SyntaxError", "an unterminated template");
+fails("return `a${1};", "SyntaxError", "an unterminated template expression");
+fails("return `${}`;", "SyntaxError", "an empty interpolation");
+fails("return `\\1`;", "SyntaxError", "an octal escape in a template");
+fails("return `\\8`;", "SyntaxError", "an eight escape in a template");
+fails("return `\\01`;", "SyntaxError", "a leading-zero escape in a template");
+fails("return `\\u{zz}`;", "SyntaxError", "an invalid unicode escape in a template");
+fails("return `abc\\", "SyntaxError", "an escape at the end of input");
+fails("function tag(s) { return s; } return tag`x`;", "SyntaxError", "a tagged template");
+fails("function tag(s) { return s; } return tag`x${1}`;", "SyntaxError", "a tagged template with a substitution");
+fails("return `a${1`;", "SyntaxError", "an interpolation closed by a backtick starts a nested template that never ends");
+println("template ok");
