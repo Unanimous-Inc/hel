@@ -670,6 +670,14 @@ fn length_of(rt: any, v: any): number {
   return 0;
 }
 
+// ArrayCreate refuses a length above 2^32 - 1 with a RangeError. Methods that size their result
+// array up front (map, slice, splice, Array.from) ask here before allocating or calling back.
+fn array_create_len(rt: any, n: number): void {
+  if (n > 4294967295) {
+    fail(rt, "RangeError", "Invalid array length");
+  }
+}
+
 fn get_el(rt: any, v: any, i: number): any {
   if (v is HObj) {
     const o = v as HObj;
@@ -1628,6 +1636,7 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
     const recv = receiver(rt, thisVal, "map");
     const cb = arg(args, 0);
     const len = length_of(rt, recv);
+    array_create_len(rt, len);
     const out = new_array(rt.heap);
     let i = 0;
     while (i < len) {
