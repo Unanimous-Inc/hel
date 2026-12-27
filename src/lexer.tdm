@@ -456,6 +456,15 @@ fn scan_template_chunk(src: string, at: number, line: number, col: number, start
       return r;
     }
     if (c == "\\") {
+      if (i + 1 < src.length) {
+        const ec = src[i + 1];
+        if (ec >= "1" && ec <= "9") {
+          throw new SyntaxIssue("Invalid escape sequence in template literal", ln, cl);
+        }
+        if (ec == "0" && i + 2 < src.length && is_digit(src[i + 2])) {
+          throw new SyntaxIssue("Invalid escape sequence in template literal", ln, cl);
+        }
+      }
       const esc = read_escape(src, i + 1, ln, cl);
       s = s + esc.s;
       const raw = src.slice(i + 1, esc.next);
