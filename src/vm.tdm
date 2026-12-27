@@ -343,6 +343,33 @@ export fn set_index(rt: Rt, obj: any, key: any, value: any): void {
   set_prop(rt, obj, to_string(rt.heap, key), value);
 }
 
+// `delete obj[key]`: removes an own property and answers the reference's boolean. An array index
+// clears the slot (a hole reads as undefined), an array's length cannot be deleted, and a
+// non-object receiver has no own properties to remove.
+fn delete_prop(rt: Rt, obj: any, key: any): boolean {
+  if (obj is HObj) {
+    const o = obj as HObj;
+    const k = to_string(rt.heap, key);
+    if (o.brand == "array") {
+      if (k == "length") {
+        return false;
+      }
+      if (is_index_key(k)) {
+        const i = Number(k);
+        if (i < o.items.length) {
+          o.items[i] = undefined;
+        }
+        return true;
+      }
+      o.props.delete(k);
+      return true;
+    }
+    o.props.delete(k);
+    return true;
+  }
+  return true;
+}
+
 // ---- calls ----------------------------------------------------------------------------------
 
 fn make_frame(rt: Rt, callee: HObj, thisVal: any, args: any[]): Frame {
@@ -938,6 +965,12 @@ fn run_frame(rt: Rt, f: Frame): number {
     if (opcode == op.OP_DELETE) {
       const v = pop(rt, f);
       f.stack.push(true);
+      return 0;
+    }
+    if (opcode == op.OP_DELETE_PROP) {
+      const key = pop(rt, f);
+      const obj = pop(rt, f);
+      f.stack.push(delete_prop(rt, obj, key));
       return 0;
     }
     if (opcode == op.OP_LOAD_THIS) {
