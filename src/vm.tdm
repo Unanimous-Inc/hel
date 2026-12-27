@@ -19,6 +19,7 @@ export class Completion {
   type: string = "normal";
   value: any = null;
   target: number = 0;
+  depth: number = 0;
 }
 
 export class Frame {
@@ -29,7 +30,6 @@ export class Frame {
   thisVal: any = null;
   handlers: any[] = [];
   args: any[] = [];
-  completion: any = null;
   ctorSlot: boolean = false;
 }
 
