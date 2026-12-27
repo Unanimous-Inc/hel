@@ -367,6 +367,17 @@ fn delete_prop(rt: Rt, obj: any, key: any): boolean {
     o.props.delete(k);
     return true;
   }
+  if (is_str(obj)) {
+    const s = obj;
+    const k = to_string(rt.heap, key);
+    if (k == "length") {
+      return false;
+    }
+    if (is_index_key(k) && Number(k) < s.length) {
+      return false;
+    }
+    return true;
+  }
   return true;
 }
 
