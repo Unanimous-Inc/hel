@@ -222,6 +222,9 @@ class Parser {
       if (w == "switch") {
         return this.switch_statement();
       }
+      if (w == "case" || w == "default") {
+        throw new SyntaxIssue("'" + w + "' is only valid inside a switch", tok.line, tok.col);
+      }
       if (w == "with") {
         throw new SyntaxIssue("'with' is not supported", tok.line, tok.col);
       }
