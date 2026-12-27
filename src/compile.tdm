@@ -966,6 +966,12 @@ class Compiler {
           this.emit(OP_DELETE_PROP, null, null, node.line);
           return;
         }
+        if (node.a.k == "member" && node.a.n == 1) {
+          this.expression(node.a.a);
+          this.expression(node.a.b);
+          this.emit(OP_DELETE_PROP, null, null, node.line);
+          return;
+        }
         this.expression(node.a);
         this.emit(OP_DELETE, null, null, node.line);
         return;
