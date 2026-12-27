@@ -169,6 +169,8 @@ export fn install_globals(rt: any): void {
   const objectProto = new_object(rt.heap);
   objectProto.props.set("constructor", object);
   def(rt, objectProto, "hasOwnProperty", "Object.prototype.hasOwnProperty");
+  def(rt, objectProto, "toString", "Object.prototype.toString");
+  def(rt, objectProto, "valueOf", "Object.prototype.valueOf");
   object.props.set("prototype", objectProto);
   rt.heap.objectProto = objectProto;
   math.proto = objectProto;
@@ -801,6 +803,36 @@ fn own_property(rt: any, v: any, key: string): boolean {
   return false;
 }
 
+// The class name Object.prototype.toString puts between "[object " and "]".
+fn object_tag(rt: any, v: any): string {
+  if (v === undefined) {
+    return "Undefined";
+  }
+  if (v === null) {
+    return "Null";
+  }
+  if (is_str(v)) {
+    return "String";
+  }
+  if (is_num(v)) {
+    return "Number";
+  }
+  if (is_bool(v)) {
+    return "Boolean";
+  }
+  const o = v as HObj;
+  if (o.brand == "array") {
+    return "Array";
+  }
+  if (o.brand == "function" || o.brand == "native") {
+    return "Function";
+  }
+  if (o.brand == "error") {
+    return "Error";
+  }
+  return "Object";
+}
+
 fn delete_el(rt: any, v: any, i: number): void {
   if (!(v is HObj)) {
     fail(rt, "TypeError", "Cannot delete property '" + String(i) + "' on " + js_typeof(v));
@@ -1321,6 +1353,12 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
   if (name == "Object.prototype.hasOwnProperty") {
     const key = to_string(rt.heap, arg(args, 0));
     return own_property(rt, thisVal, key);
+  }
+  if (name == "Object.prototype.toString") {
+    return "[object " + object_tag(rt, thisVal) + "]";
+  }
+  if (name == "Object.prototype.valueOf") {
+    return thisVal;
   }
   if (name == "Object.defineProperty") {
     const src = arg(args, 0);
