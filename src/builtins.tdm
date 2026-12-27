@@ -4,7 +4,7 @@
 import {
   HObj, Heap, JsThrow, new_object, new_array, make_error, is_callable, is_nullish, is_num, is_str,
   is_bool, truthy, to_number, to_string, js_typeof, strict_eq, same_value, same_value_zero, loose_eq, to_int32,
-  to_uint32, trim_space,
+  to_uint32, to_length, trim_space,
 } from "./value.tdm";
 
 export fn is_index_key(key: string): boolean {
@@ -630,6 +630,146 @@ fn as_array(rt: any, v: any, method: string): HObj {
   return o;
 }
 
+// An array method's receiver is any array-like: a real array, an object with a `length` and indexed
+// properties, or a string. These helpers are the one place that reads and writes such a receiver.
+fn receiver(rt: any, v: any, method: string): any {
+  if (is_nullish(v)) {
+    fail(rt, "TypeError", "Array.prototype." + method + " called on null or undefined");
+  }
+  return v;
+}
+
+fn obj_get(o: HObj, key: string): any {
+  let p: any = o;
+  while (p is HObj) {
+    const po = p as HObj;
+    if (po.props.has(key)) {
+      return po.props.get(key);
+    }
+    p = po.proto;
+  }
+  return undefined;
+}
+
+fn obj_has(o: HObj, key: string): boolean {
+  let p: any = o;
+  while (p is HObj) {
+    const po = p as HObj;
+    if (po.props.has(key)) {
+      return true;
+    }
+    p = po.proto;
+  }
+  return false;
+}
+
+fn length_of(rt: any, v: any): number {
+  if (v is HObj) {
+    const o = v as HObj;
+    if (o.brand == "array" || o.brand == "iter") {
+      return o.items.length;
+    }
+    if (o.brand == "function" || o.brand == "native") {
+      return 0;
+    }
+    return to_length(rt.heap, obj_get(o, "length"));
+  }
+  if (is_str(v)) {
+    const s = v;
+    return s.length;
+  }
+  return 0;
+}
+
+fn get_el(rt: any, v: any, i: number): any {
+  if (v is HObj) {
+    const o = v as HObj;
+    if (o.brand == "array" || o.brand == "iter") {
+      if (i >= 0 && i < o.items.length) {
+        return o.items[i];
+      }
+      return undefined;
+    }
+    return obj_get(o, String(i));
+  }
+  if (is_str(v)) {
+    const s = v;
+    if (i >= 0 && i < s.length) {
+      return s[i];
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
+fn set_el(rt: any, v: any, i: number, value: any): void {
+  if (!(v is HObj)) {
+    fail(rt, "TypeError", "Cannot set property '" + String(i) + "' on " + js_typeof(v));
+  }
+  const o = v as HObj;
+  if (o.brand == "array") {
+    while (o.items.length <= i) {
+      o.items.push(undefined);
+    }
+    o.items[i] = value;
+    return;
+  }
+  o.props.set(String(i), value);
+}
+
+fn set_length(rt: any, v: any, n: number): void {
+  if (!(v is HObj)) {
+    fail(rt, "TypeError", "Cannot set property 'length' on " + js_typeof(v));
+  }
+  const o = v as HObj;
+  if (o.brand == "array") {
+    if (n < o.items.length) {
+      const trimmed: any[] = [];
+      let j = 0;
+      while (j < n) {
+        trimmed.push(o.items[j]);
+        j = j + 1;
+      }
+      o.items = trimmed;
+    } else {
+      while (o.items.length < n) {
+        o.items.push(undefined);
+      }
+    }
+    return;
+  }
+  o.props.set("length", n);
+}
+
+fn has_el(rt: any, v: any, i: number): boolean {
+  if (v is HObj) {
+    const o = v as HObj;
+    if (o.brand == "array" || o.brand == "iter") {
+      return i >= 0 && i < o.items.length;
+    }
+    return obj_has(o, String(i));
+  }
+  if (is_str(v)) {
+    const s = v;
+    return i >= 0 && i < s.length;
+  }
+  return false;
+}
+
+fn delete_el(rt: any, v: any, i: number): void {
+  if (!(v is HObj)) {
+    fail(rt, "TypeError", "Cannot delete property '" + String(i) + "' on " + js_typeof(v));
+  }
+  const o = v as HObj;
+  if (o.brand == "array") {
+    if (i >= 0 && i < o.items.length) {
+      o.items[i] = undefined;
+    }
+    return;
+  }
+  o.props.delete(String(i));
+}
+
 fn norm_index(n: number, len: number): number {
   if (n != n) {
     return 0;
@@ -955,6 +1095,13 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
         let i = 0;
         while (i < o.items.length) {
           out.items.push(o.items[i]);
+          i = i + 1;
+        }
+      } else {
+        const len = length_of(rt, src);
+        let i = 0;
+        while (i < len) {
+          out.items.push(get_el(rt, src, i));
           i = i + 1;
         }
       }
