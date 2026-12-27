@@ -1413,6 +1413,8 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
     const len = length_of(rt, recv);
     const start = args.length > 0 ? norm_index(to_number(rt.heap, args[0]), len) : 0;
     const end = args.length > 1 && args[1] !== undefined ? norm_index(to_number(rt.heap, args[1]), len) : len;
+    const count = end > start ? end - start : 0;
+    array_create_len(rt, count);
     const out = new_array(rt.heap);
     let i = start;
     while (i < end) {
