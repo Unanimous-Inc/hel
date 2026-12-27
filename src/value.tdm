@@ -313,10 +313,13 @@ export fn to_string(h: Heap, v: any): string {
 // Object.is.
 export fn same_value(a: any, b: any): boolean {
   if (is_num(a) && is_num(b)) {
-    const x = a;
-    const y = b;
+    const x = a as number;
+    const y = b as number;
     if (x != x) {
       return y != y;
+    }
+    if (y != y) {
+      return false;
     }
     if (x == 0 && y == 0) {
       return 1 / x == 1 / y;
@@ -328,8 +331,11 @@ export fn same_value(a: any, b: any): boolean {
 
 export fn same_value_zero(a: any, b: any): boolean {
   if (is_num(a) && is_num(b)) {
-    const x = a;
-    const y = b;
+    const x = a as number;
+    const y = b as number;
+    if (x != x && y != y) {
+      return true;
+    }
     return x == y;
   }
   return strict_eq(a, b);
@@ -340,8 +346,8 @@ export fn strict_eq(a: any, b: any): boolean {
     if (!is_num(a) || !is_num(b)) {
       return false;
     }
-    const x = a;
-    const y = b;
+    const x = a as number;
+    const y = b as number;
     return x == y;
   }
   if (is_str(a) || is_str(b)) {
