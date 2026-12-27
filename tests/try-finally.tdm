@@ -1,0 +1,27 @@
+// try/catch/finally completions: a return, break, continue or throw that leaves a try or catch
+// runs the finally first, nested finallys keep their own pending completion, and a throw that
+// leaves a frame is caught by the caller's handlers.
+import { make, execute } from "../src/index.tdm";
+
+fn check(source: string, expected: string, label: string): void {
+  const r = execute(make(new Map()), source);
+  assert(r.get("ok") === true, label + " ran: " + String(r.get("error")));
+  assert(r.get("value") === expected, label + ": " + String(r.get("value")));
+}
+
+fn fails(source: string, kind: string, label: string): void {
+  const r = execute(make(new Map()), source);
+  assert(r.get("ok") === false, label + " must fail");
+  assert(r.get("error").get("kind") === kind, label + " fails as " + kind + ": " + String(r.get("error").get("kind")));
+}
+
+// return through finally.
+check("let log = \"\"; function f() { try { return \"ret\"; } finally { log = log + \"fin\"; } } return [f(), log];", "[\"ret\",\"fin\"]", "return in a try body runs the finally");
+check("let log = \"\"; function f() { try { throw 1; } catch (e) { return \"ret\"; } finally { log = log + \"fin\"; } } return [f(), log];", "[\"ret\",\"fin\"]", "return in a catch body runs the finally");
+check("function f() { try { throw 1; } catch (e) { return 1; } finally { return 2; } } return f();", "2", "a return in the finally overrides a return in the catch");
+check("function f() { try { return 1; } finally { return 2; } } return f();", "2", "a return in the finally overrides a return in the try");
+check("function f() { try { throw 1; } finally { return 2; } } return f();", "2", "a return in the finally overrides a throw");
+check("let log = \"\"; function f() { try { return 1; } finally { try { throw 2; } catch (e) { log = log + \"c\"; } } } return [f(), log];", "[1,\"c\"]", "a throw caught inside the finally keeps the pending return");
+check("let log = \"\"; try { try { throw 1; } finally { try { throw 2; } catch (e) { log = log + \"c\"; } } } catch (e) { return [e, log]; }", "[1,\"c\"]", "a throw caught inside the finally keeps the pending throw");
+
+println("try finally ok");
