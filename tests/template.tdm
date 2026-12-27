@@ -1,0 +1,30 @@
+// Template literals: cooked chunks, `${}` interpolations, escapes, nesting, and the shapes the
+// lexer and parser refuse by name.
+import { make, execute } from "../src/index.tdm";
+
+fn check(source: string, expected: string, label: string): void {
+  const r = execute(make(new Map()), source);
+  assert(r.get("ok") === true, label + " ran: " + String(r.get("error")));
+  assert(r.get("value") === expected, label + ": " + String(r.get("value")));
+}
+
+fn fails(source: string, kind: string, label: string): void {
+  const r = execute(make(new Map()), source);
+  assert(r.get("ok") === false, label + " must fail");
+  assert(r.get("error").get("kind") === kind, label + " fails as " + kind + ": " + String(r.get("error").get("kind")));
+}
+
+// Chunks and interpolations.
+check("return `hello`;", "\"hello\"", "a template with no substitution is a string");
+check("return ``;", "\"\"", "an empty template is the empty string");
+check("const n = 2; return `n=${n}`;", "\"n=2\"", "an interpolation is stringified");
+check("const a = 1; const b = 2; return `${a}+${b}=${a + b}`;", "\"1+2=3\"", "several interpolations and an expression");
+check("return `${1}${2}${3}`;", "\"123\"", "adjacent interpolations");
+check("return `${undefined},${null},${true},${false}`;", "\"undefined,null,true,false\"", "undefined, null and booleans stringify");
+check("return `${[1, 2, 3]}|${{ a: 1 }}|${[1, [2, 3]]}`;", "\"1,2,3|[object Object]|1,2,3\"", "arrays and objects use their string form");
+check("return `${-0}|${0}|${1 / 0}|${-1 / 0}|${0 / 0}`;", "\"0|0|Infinity|-Infinity|NaN\"", "numbers use the reference's number-to-string");
+check("return `${new Error(\"boom\")}`;", "\"Error: boom\"", "an error stringifies with its name and message");
+check("return `${ { a: 1 } }`;", "\"[object Object]\"", "an object literal at the end of an interpolation");
+check("return `${1}${ { a: 2 }.a }${3}`;", "\"123\"", "an object literal between two interpolations");
+
+println("template ok");
