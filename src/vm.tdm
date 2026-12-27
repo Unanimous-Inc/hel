@@ -12,7 +12,7 @@ import {
 import { Prog, Fn } from "./compile.tdm";
 import * as op from "./opcodes.tdm";
 import {
-  call_native, install_globals, array_proto, string_method, number_method, is_index_key, json_stringify,
+  call_native, install_globals, array_proto, string_method, number_method, object_method, is_index_key, json_stringify,
 } from "./builtins.tdm";
 
 export class Completion {
@@ -188,6 +188,9 @@ export fn get_prop(rt: Rt, obj: any, key: string): any {
       return undefined;
     }
     if (o.brand == "error") {
+      if (key == "name") {
+        return o.ekind;
+      }
       if (o.props.has(key)) {
         return o.props.get(key);
       }
@@ -196,6 +199,14 @@ export fn get_prop(rt: Rt, obj: any, key: string): any {
       }
       if (key == "stack") {
         return o.ekind + ": " + o.emsg;
+      }
+      let p: any = o.proto;
+      while (p is HObj) {
+        const po = p as HObj;
+        if (po.props.has(key)) {
+          return po.props.get(key);
+        }
+        p = po.proto;
       }
       return undefined;
     }
@@ -228,6 +239,10 @@ export fn get_prop(rt: Rt, obj: any, key: string): any {
     if (m != "") {
       return native_ref(rt, m, obj);
     }
+    const om = object_method(key);
+    if (om != "") {
+      return native_ref(rt, om, obj);
+    }
     return undefined;
   }
   if (is_num(obj)) {
@@ -235,11 +250,19 @@ export fn get_prop(rt: Rt, obj: any, key: string): any {
     if (m != "") {
       return native_ref(rt, m, obj);
     }
+    const om = object_method(key);
+    if (om != "") {
+      return native_ref(rt, om, obj);
+    }
     return undefined;
   }
   if (is_bool(obj)) {
     if (key == "toString") {
       return native_ref(rt, "Boolean.prototype.toString", obj);
+    }
+    const om = object_method(key);
+    if (om != "") {
+      return native_ref(rt, om, obj);
     }
     return undefined;
   }

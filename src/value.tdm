@@ -41,6 +41,7 @@ export class HObj {
 export class Heap {
   cells: any[] = [];
   next: number = 1;
+  objectProto: any = null;
 
   alloc(brand: string): HObj {
     const o = new HObj();
@@ -48,6 +49,9 @@ export class Heap {
     this.next = this.next + 1;
     o.brand = brand;
     o.props = new Map();
+    if (brand == "object" && this.objectProto != null) {
+      o.proto = this.objectProto;
+    }
     this.cells.push(o);
     return o;
   }
@@ -93,8 +97,10 @@ export fn make_error(h: Heap, kind: string, message: string): HObj {
   const e = h.alloc("error");
   e.ekind = kind;
   e.emsg = message;
-  e.props.set("name", kind);
   e.props.set("message", message);
+  if (h.objectProto != null) {
+    e.proto = h.objectProto;
+  }
   return e;
 }
 

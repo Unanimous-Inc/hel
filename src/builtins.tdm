@@ -64,6 +64,16 @@ export fn number_method(key: string): string {
   return "";
 }
 
+// The Object.prototype methods a primitive receiver still reaches when its own prototype has no
+// method of that name.
+export fn object_method(key: string): string {
+  if (key == "hasOwnProperty" || key == "toString" || key == "valueOf" || key == "isPrototypeOf"
+    || key == "propertyIsEnumerable" || key == "toLocaleString") {
+    return "Object.prototype." + key;
+  }
+  return "";
+}
+
 // ---- globals --------------------------------------------------------------------------------
 
 fn install_array_methods(rt: any, proto: HObj): void {
@@ -166,6 +176,20 @@ export fn install_globals(rt: any): void {
   def(rt, object, "getOwnPropertyDescriptor", "Object.getOwnPropertyDescriptor");
   def(rt, object, "fromEntries", "Object.fromEntries");
   def(rt, object, "groupBy", "Object.groupBy");
+  const objectProto = new_object(rt.heap);
+  objectProto.props.set("constructor", object);
+  def(rt, objectProto, "hasOwnProperty", "Object.prototype.hasOwnProperty");
+  def(rt, objectProto, "toString", "Object.prototype.toString");
+  def(rt, objectProto, "valueOf", "Object.prototype.valueOf");
+  def(rt, objectProto, "isPrototypeOf", "Object.prototype.isPrototypeOf");
+  def(rt, objectProto, "propertyIsEnumerable", "Object.prototype.propertyIsEnumerable");
+  def(rt, objectProto, "toLocaleString", "Object.prototype.toLocaleString");
+  object.props.set("prototype", objectProto);
+  rt.heap.objectProto = objectProto;
+  math.proto = objectProto;
+  json.proto = objectProto;
+  console.proto = objectProto;
+  globalObj.proto = objectProto;
   g.props.set("Object", object);
   globalObj.props.set("Object", object);
 
@@ -176,6 +200,7 @@ export fn install_globals(rt: any): void {
   def(rt, array, "of", "Array.of");
   const arrayProto = new_array(rt.heap);
   arrayProto.props.set("constructor", array);
+  arrayProto.proto = objectProto;
   install_array_methods(rt, arrayProto);
   array.props.set("prototype", arrayProto);
   g.props.set("Array", array);
@@ -756,6 +781,77 @@ fn has_el(rt: any, v: any, i: number): boolean {
   return false;
 }
 
+// An own property of a value, the way Object.prototype.hasOwnProperty decides it: array indices
+// below the length, an array's length, a string's indices and length, and the object's own props.
+fn own_property(rt: any, v: any, key: string): boolean {
+  if (v is HObj) {
+    const o = v as HObj;
+    if (o.brand == "array" || o.brand == "iter") {
+      if (key == "length") {
+        return true;
+      }
+      if (is_index_key(key)) {
+        return Number(key) < o.items.length;
+      }
+      return o.props.has(key);
+    }
+    if (o.brand == "error" && key == "stack") {
+      return true;
+    }
+    return o.props.has(key);
+  }
+  if (is_str(v)) {
+    const s = v;
+    if (key == "length") {
+      return true;
+    }
+    if (is_index_key(key)) {
+      return Number(key) < s.length;
+    }
+    return false;
+  }
+  if (is_nullish(v)) {
+    fail(rt, "TypeError", "Cannot convert undefined or null to object");
+  }
+  return false;
+}
+
+// The class name Object.prototype.toString puts between "[object " and "]".
+fn object_tag(rt: any, v: any): string {
+  if (v === undefined) {
+    return "Undefined";
+  }
+  if (v === null) {
+    return "Null";
+  }
+  if (is_str(v)) {
+    return "String";
+  }
+  if (is_num(v)) {
+    return "Number";
+  }
+  if (is_bool(v)) {
+    return "Boolean";
+  }
+  const o = v as HObj;
+  if (v === rt.globals.props.get("Math")) {
+    return "Math";
+  }
+  if (v === rt.globals.props.get("JSON")) {
+    return "JSON";
+  }
+  if (o.brand == "array") {
+    return "Array";
+  }
+  if (o.brand == "function" || o.brand == "native") {
+    return "Function";
+  }
+  if (o.brand == "error") {
+    return "Error";
+  }
+  return "Object";
+}
+
 fn delete_el(rt: any, v: any, i: number): void {
   if (!(v is HObj)) {
     fail(rt, "TypeError", "Cannot delete property '" + String(i) + "' on " + js_typeof(v));
@@ -1272,6 +1368,44 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
       return o.props.has(key);
     }
     return false;
+  }
+  if (name == "Object.prototype.hasOwnProperty") {
+    const key = to_string(rt.heap, arg(args, 0));
+    return own_property(rt, thisVal, key);
+  }
+  if (name == "Object.prototype.toString") {
+    return "[object " + object_tag(rt, thisVal) + "]";
+  }
+  if (name == "Object.prototype.valueOf") {
+    return thisVal;
+  }
+  if (name == "Object.prototype.isPrototypeOf") {
+    const v = arg(args, 0);
+    if (!(v is HObj)) {
+      return false;
+    }
+    const vo = v as HObj;
+    let p: any = vo.proto;
+    if (p == null && vo.brand == "array") {
+      p = array_proto(rt);
+    }
+    while (p is HObj) {
+      if (p === thisVal) {
+        return true;
+      }
+      p = (p as HObj).proto;
+    }
+    return false;
+  }
+  if (name == "Object.prototype.propertyIsEnumerable") {
+    const key = to_string(rt.heap, arg(args, 0));
+    if (thisVal is HObj && (thisVal as HObj).brand == "array" && key == "length") {
+      return false;
+    }
+    return own_property(rt, thisVal, key);
+  }
+  if (name == "Object.prototype.toLocaleString") {
+    return to_string(rt.heap, thisVal);
   }
   if (name == "Object.defineProperty") {
     const src = arg(args, 0);

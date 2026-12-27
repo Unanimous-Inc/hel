@@ -18,7 +18,7 @@ fn fails(source: string, kind: string, label: string): void {
 // The prototype is an array, and arrays inherit from it.
 check("return [Array.isArray(Array.prototype), Array.prototype.length, Array.prototype.constructor === Array];", "[true,0,true]", "Array.prototype is an empty array whose constructor is Array");
 check("return [Object.getPrototypeOf([]) === Array.prototype, [].constructor === Array, [].map === Array.prototype.map];", "[true,true,true]", "arrays inherit their methods from Array.prototype");
-check("return [Object.getPrototypeOf(Array.prototype) === null, typeof Array.prototype.slice];", "[true,\"function\"]", "Array.prototype ends the chain and carries its methods");
+check("return [Object.getPrototypeOf(Array.prototype) === Object.prototype, typeof Array.prototype.slice];", "[true,\"function\"]", "Array.prototype sits above Object.prototype and carries its methods");
 check("return [\"slice\" in [], \"nope\" in []];", "[true,false]", "in walks the prototype chain");
 
 // Borrowed methods on an array-like object.
