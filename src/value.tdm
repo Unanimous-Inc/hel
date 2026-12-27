@@ -208,6 +208,22 @@ export fn to_number(h: Heap, v: any): number {
   return to_number(h, prim);
 }
 
+// ToLength: an array-like's `length` as an index count, clamped to 0 .. 2^53 - 1.
+export fn to_length(h: Heap, v: any): number {
+  const n = to_number(h, v);
+  if (n != n || n <= 0) {
+    return 0;
+  }
+  if (n == (1 / 0)) {
+    return 9007199254740991;
+  }
+  const i = Math.floor(n);
+  if (i > 9007199254740991) {
+    return 9007199254740991;
+  }
+  return i;
+}
+
 export fn number_to_string(n: number): string {
   if (n != n) {
     return "NaN";
