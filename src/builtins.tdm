@@ -171,6 +171,8 @@ export fn install_globals(rt: any): void {
   def(rt, objectProto, "hasOwnProperty", "Object.prototype.hasOwnProperty");
   def(rt, objectProto, "toString", "Object.prototype.toString");
   def(rt, objectProto, "valueOf", "Object.prototype.valueOf");
+  def(rt, objectProto, "isPrototypeOf", "Object.prototype.isPrototypeOf");
+  def(rt, objectProto, "propertyIsEnumerable", "Object.prototype.propertyIsEnumerable");
   object.props.set("prototype", objectProto);
   rt.heap.objectProto = objectProto;
   math.proto = objectProto;
@@ -1359,6 +1361,31 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
   }
   if (name == "Object.prototype.valueOf") {
     return thisVal;
+  }
+  if (name == "Object.prototype.isPrototypeOf") {
+    const v = arg(args, 0);
+    if (!(v is HObj)) {
+      return false;
+    }
+    const vo = v as HObj;
+    let p: any = vo.proto;
+    if (p == null && vo.brand == "array") {
+      p = array_proto(rt);
+    }
+    while (p is HObj) {
+      if (p === thisVal) {
+        return true;
+      }
+      p = (p as HObj).proto;
+    }
+    return false;
+  }
+  if (name == "Object.prototype.propertyIsEnumerable") {
+    const key = to_string(rt.heap, arg(args, 0));
+    if (thisVal is HObj && (thisVal as HObj).brand == "array" && key == "length") {
+      return false;
+    }
+    return own_property(rt, thisVal, key);
   }
   if (name == "Object.defineProperty") {
     const src = arg(args, 0);
