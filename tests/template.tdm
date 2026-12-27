@@ -61,4 +61,16 @@ check("let out = \"\"; for (const x of [1, 2]) { out = out + `${x},`; } return o
 check("return `a\n${1}\nb`;", "\"a\\n1\\nb\"", "a template with newlines around an interpolation");
 check("const o = { name: \"ada\" }; return `${o.name} is ${o[\"name\"]}`;", "\"ada is ada\"", "property and index access inside an interpolation");
 
+// Named refusals.
+fails("return `abc;", "SyntaxError", "an unterminated template");
+fails("return `a${1};", "SyntaxError", "an unterminated template expression");
+fails("return `${}`;", "SyntaxError", "an empty interpolation");
+fails("return `\\1`;", "SyntaxError", "an octal escape in a template");
+fails("return `\\8`;", "SyntaxError", "an eight escape in a template");
+fails("return `\\01`;", "SyntaxError", "a leading-zero escape in a template");
+fails("return `\\u{zz}`;", "SyntaxError", "an invalid unicode escape in a template");
+fails("return `abc\\", "SyntaxError", "an escape at the end of input");
+fails("function tag(s) { return s; } return tag`x`;", "SyntaxError", "a tagged template");
+fails("function tag(s) { return s; } return tag`x${1}`;", "SyntaxError", "a tagged template with a substitution");
+fails("return `a${1`;", "SyntaxError", "an interpolation closed by a backtick starts a nested template that never ends");
 println("template ok");
