@@ -308,7 +308,7 @@ export fn get_index(rt: Rt, obj: any, key: any): any {
         if (n >= 0 && n < o.items.length) {
           return o.items[n];
         }
-        return undefined;
+        return get_prop(rt, obj, to_string(rt.heap, key));
       }
     }
     return get_prop(rt, obj, to_string(rt.heap, key));
