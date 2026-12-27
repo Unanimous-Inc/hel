@@ -51,6 +51,7 @@ class LoopCtx {
   label: string = "";
   isLoop: boolean = true;
   isIter: boolean = false;
+  isSwitch: boolean = false;
   breaks: any[] = [];
   continues: any[] = [];
   contPc: number = -1;
@@ -171,6 +172,12 @@ class Compiler {
       this.hoist_node(node.c);
       return;
     }
+    if (node.k == "switch") {
+      for (const clause of node.list) {
+        this.hoist(clause.list);
+      }
+      return;
+    }
   }
 
   // Function declarations are defined at entry, in source order.
@@ -198,6 +205,10 @@ class Compiler {
           this.define_functions([node.a, node.b, node.c]);
         } else if (node.k == "label") {
           this.define_functions([node.a]);
+        } else if (node.k == "switch") {
+          for (const clause of node.list) {
+            this.define_functions(clause.list);
+          }
         }
       }
       i = i + 1;
@@ -432,6 +443,59 @@ class Compiler {
       this.pop_loop(ctx, this.here(), this.here(), this.here());
       return;
     }
+    if (k == "switch") {
+      this.expression(node.a);
+      const discTmp = "$sw" + String(this.here());
+      this.emit(OP_DECLARE, discTmp, null, node.line);
+      this.emit(OP_STORE, discTmp, null, node.line);
+      this.emit(OP_POP, null, null, node.line);
+      const ctx = this.push_loop("", false);
+      ctx.isLoop = false;
+      ctx.isSwitch = true;
+      const testJumps: number[] = [];
+      const bodyPcs: number[] = [];
+      let defaultIndex = -1;
+      let i = 0;
+      while (i < node.list.length) {
+        const clause = node.list[i];
+        if (clause.a == null) {
+          defaultIndex = i;
+          bodyPcs.push(-1);
+        } else {
+          this.emit(OP_LOAD, discTmp, null, clause.line);
+          this.expression(clause.a);
+          this.emit(OP_SEQ, null, null, clause.line);
+          testJumps.push(this.emit(OP_JMP_IF_TRUE, -1, null, clause.line));
+          bodyPcs.push(-1);
+        }
+        i = i + 1;
+      }
+      const noMatch = this.emit(OP_JMP, -1, null, node.line);
+      i = 0;
+      let t = 0;
+      while (i < node.list.length) {
+        const clause = node.list[i];
+        bodyPcs[i] = this.here();
+        if (clause.a != null) {
+          this.patch_jump(testJumps[t], bodyPcs[i]);
+          t = t + 1;
+        }
+        let s = 0;
+        while (s < clause.list.length) {
+          this.statement(clause.list[s]);
+          s = s + 1;
+        }
+        i = i + 1;
+      }
+      const after = this.here();
+      if (defaultIndex >= 0) {
+        this.patch_jump(noMatch, bodyPcs[defaultIndex]);
+      } else {
+        this.patch_jump(noMatch, after);
+      }
+      this.pop_loop(ctx, after, after, after);
+      return;
+    }
     if (k == "seq") {
       this.expression(node);
       this.emit(OP_POP, null, null, node.line);
@@ -559,18 +623,32 @@ class Compiler {
     let j = this.loops.length - 1;
     while (j >= 0) {
       const ctx = this.loops[j];
-      if (label == "" && !ctx.isLoop) {
-        j = j - 1;
-        continue;
-      }
-      if (label != "" && ctx.label != label) {
-        j = j - 1;
-        continue;
+      if (label == "") {
+        if (isBreak) {
+          if (!ctx.isLoop && !ctx.isSwitch) {
+            j = j - 1;
+            continue;
+          }
+        } else {
+          if (!ctx.isLoop) {
+            j = j - 1;
+            continue;
+          }
+        }
+      } else {
+        if (ctx.label != label) {
+          j = j - 1;
+          continue;
+        }
+        if (!isBreak && !ctx.isLoop) {
+          j = j - 1;
+          continue;
+        }
       }
       break;
     }
     if (j < 0) {
-      throw new SyntaxIssue(isBreak ? "break outside a loop" : "continue outside a loop", line, 1);
+      throw new SyntaxIssue(isBreak ? "break outside a loop or switch" : "continue outside a loop", line, 1);
     }
     const ctx = this.loops[j];
     if (!isBreak && ctx.isIter) {

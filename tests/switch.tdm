@@ -1,0 +1,56 @@
+// switch: the discriminant is evaluated once, cases are compared with strict equality, and a
+// matching clause falls through to the next one until a break.
+import { make, execute } from "../src/index.tdm";
+
+fn check(source: string, expected: string, label: string): void {
+  const r = execute(make(new Map()), source);
+  assert(r.get("ok") === true, label + " ran: " + String(r.get("error")));
+  assert(r.get("value") === expected, label + ": " + String(r.get("value")));
+}
+
+fn fails(source: string, kind: string, label: string): void {
+  const r = execute(make(new Map()), source);
+  assert(r.get("ok") === false, label + " must fail");
+  assert(r.get("error").get("kind") === kind, label + " fails as " + kind + ": " + String(r.get("error").get("kind")));
+}
+
+// Matching, default, and the values a case can compare.
+check("switch (2) { case 1: return \"one\"; case 2: return \"two\"; case 3: return \"three\"; } return \"none\";", "\"two\"", "a matching case runs");
+check("switch (9) { case 1: return \"one\"; case 2: return \"two\"; } return \"none\";", "\"none\"", "no matching case falls past the switch");
+check("switch (9) { case 1: return \"one\"; default: return \"other\"; }", "\"other\"", "default runs when no case matches");
+check("switch (1) { case 1: return \"one\"; default: return \"other\"; }", "\"one\"", "a matching case wins over default");
+check("switch (1) {} return \"empty\";", "\"empty\"", "an empty switch runs its discriminant and does nothing");
+check("switch (\"b\") { case \"a\": return 1; case \"b\": return 2; } return 0;", "2", "string cases compare by value");
+check("switch (true) { case false: return 0; case true: return 1; } return 2;", "1", "boolean cases");
+check("switch (null) { case undefined: return 0; case null: return 1; } return 2;", "1", "null and undefined are distinct cases");
+check("switch (undefined) { case null: return 0; case undefined: return 1; } return 2;", "1", "undefined matches its own case");
+// Fallthrough, break, continue and labels.
+check("let out = \"\"; switch (1) { case 1: out = out + \"a\"; case 2: out = out + \"b\"; break; case 3: out = out + \"c\"; } return out;", "\"ab\"", "a case falls through to the next clause until break");
+check("let out = \"\"; switch (1) { case 1: out = out + \"a\"; break; case 2: out = out + \"b\"; } return out;", "\"a\"", "break leaves the switch");
+check("let out = \"\"; for (let i = 0; i < 3; i = i + 1) { switch (i) { case 1: continue; default: out = out + i; } out = out + \"x\"; } return out;", "\"0x2x\"", "continue inside a switch continues the enclosing loop");
+check("let out = \"\"; outer: for (let i = 0; i < 3; i = i + 1) { switch (i) { case 1: break outer; default: out = out + i; } out = out + \"x\"; } return out;", "\"0x\"", "a labelled break leaves the outer loop from inside a switch");
+check("let out = \"\"; switch (1) { case 1: switch (2) { case 2: out = \"inner\"; break; } out = out + \"-outer\"; break; } return out;", "\"inner-outer\"", "break in a nested switch leaves only the inner switch");
+check("let out = \"\"; switch (1) { case 1: out = out + \"a\"; default: out = out + \"d\"; case 2: out = out + \"b\"; } return out;", "\"adb\"", "fallthrough continues past default into the next clause");
+check("switch (2) { default: return \"d\"; case 2: return \"two\"; }", "\"two\"", "a case after default still matches");
+check("let out = \"\"; for (const x of [1, 2, 3]) { switch (x) { case 2: break; default: out = out + x; } out = out + \"x\"; } return out;", "\"1xx3x\"", "break in a switch inside for-of keeps the loop running");
+// Evaluation order, strict equality, and leaving through return or throw.
+check("let calls = 0; function disc() { calls = calls + 1; return 2; } switch (disc()) { case 1: return \"one\"; case 2: return calls; } return 0;", "1", "the discriminant is evaluated once");
+check("let log = \"\"; function t(x) { log = log + x; return x; } switch (2) { case t(1): break; case t(2): break; case t(3): break; } return log;", "\"12\"", "case tests run in order and stop at the match");
+check("switch (\"1\") { case 1: return \"number\"; default: return \"no\"; }", "\"no\"", "switch compares with strict equality, so \"1\" does not match 1");
+check("switch (0 / 0) { case 0 / 0: return \"matched\"; default: return \"no\"; }", "\"no\"", "NaN does not match NaN");
+check("switch (0) { case -0: return \"matched\"; default: return \"no\"; }", "\"matched\"", "0 matches -0");
+check("function f(x) { switch (x) { case 1: return \"one\"; default: return \"other\"; } } return [f(1), f(2)];", "[\"one\",\"other\"]", "return inside a switch returns from the function");
+check("try { switch (1) { case 1: throw new RangeError(\"boom\"); } } catch (e) { return e.name + \":\" + e.message; }", "\"RangeError:boom\"", "throw inside a switch reaches the enclosing catch");
+check("let out = \"\"; try { switch (1) { case 1: out = out + \"t\"; break; } } finally { out = out + \"f\"; } return out;", "\"tf\"", "break out of a switch inside try still runs finally");
+// Syntax errors and hoisting inside clauses.
+fails("switch (1) { default: break; default: break; }", "SyntaxError", "two default clauses");
+fails("case 1: break;", "SyntaxError", "case outside a switch");
+fails("default: break;", "SyntaxError", "default outside a switch");
+fails("switch (1) { case 1 break; }", "SyntaxError", "a case needs a colon");
+fails("switch (1) { case 1: break;", "SyntaxError", "a switch needs its closing brace");
+fails("switch (1) { foo: break; }", "SyntaxError", "a clause must start with case or default");
+fails("break;", "SyntaxError", "break outside a loop or switch");
+check("switch (1) { case 1: var x = 7; break; } return x;", "7", "var inside a clause is hoisted to the function");
+check("switch (1) { case 1: return f(); } function f() { return 5; }", "5", "a function declaration inside a clause is defined at entry");
+check("let out = \"\"; switch (1) { case 1: let y = 3; out = out + y; break; } return out;", "\"3\"", "let inside a clause binds for the function");
+println("switch ok");
