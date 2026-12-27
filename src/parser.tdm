@@ -793,6 +793,9 @@ class Parser {
           continue;
         }
       }
+      if (tok.t == "tpl_nosub" || tok.t == "tpl_head") {
+        throw new SyntaxIssue("Tagged templates are not supported", tok.line, tok.col);
+      }
       return e;
     }
     return e;
