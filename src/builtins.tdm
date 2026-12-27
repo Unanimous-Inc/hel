@@ -168,6 +168,7 @@ export fn install_globals(rt: any): void {
   def(rt, object, "groupBy", "Object.groupBy");
   const objectProto = new_object(rt.heap);
   objectProto.props.set("constructor", object);
+  def(rt, objectProto, "hasOwnProperty", "Object.prototype.hasOwnProperty");
   object.props.set("prototype", objectProto);
   rt.heap.objectProto = objectProto;
   math.proto = objectProto;
@@ -765,6 +766,41 @@ fn has_el(rt: any, v: any, i: number): boolean {
   return false;
 }
 
+// An own property of a value, the way Object.prototype.hasOwnProperty decides it: array indices
+// below the length, an array's length, a string's indices and length, and the object's own props.
+fn own_property(rt: any, v: any, key: string): boolean {
+  if (v is HObj) {
+    const o = v as HObj;
+    if (o.brand == "array" || o.brand == "iter") {
+      if (key == "length") {
+        return true;
+      }
+      if (is_index_key(key)) {
+        return Number(key) < o.items.length;
+      }
+      return o.props.has(key);
+    }
+    if (o.brand == "error" && key == "stack") {
+      return true;
+    }
+    return o.props.has(key);
+  }
+  if (is_str(v)) {
+    const s = v;
+    if (key == "length") {
+      return true;
+    }
+    if (is_index_key(key)) {
+      return Number(key) < s.length;
+    }
+    return false;
+  }
+  if (is_nullish(v)) {
+    fail(rt, "TypeError", "Cannot convert undefined or null to object");
+  }
+  return false;
+}
+
 fn delete_el(rt: any, v: any, i: number): void {
   if (!(v is HObj)) {
     fail(rt, "TypeError", "Cannot delete property '" + String(i) + "' on " + js_typeof(v));
@@ -1281,6 +1317,10 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
       return o.props.has(key);
     }
     return false;
+  }
+  if (name == "Object.prototype.hasOwnProperty") {
+    const key = to_string(rt.heap, arg(args, 0));
+    return own_property(rt, thisVal, key);
   }
   if (name == "Object.defineProperty") {
     const src = arg(args, 0);
