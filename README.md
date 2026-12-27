@@ -19,13 +19,13 @@ The manifest is [`package.tdm`](package.tdm): `name = "hel"`, `entry = "src/main
 `compiler = "4.12.0"` (a floor, not a pin), `require = []`.
 
 **Today hel installs from this repository by path, not from a catalog.** `loki add hel` is the
-intended path and does not work yet, for two reasons that are outside this tree:
+intended path and does not work yet, for two reasons:
 
-- `Unanimous-Inc/packages`, the catalog the manifest names, does not exist, so there is nothing to
-  resolve `hel` to a tarball URL and sha256;
-- tandem's package manager refuses the keys this manifest carries —
-  `tandem pkg .` prints `package.tdm:4: unknown key 'compiler' (name, entry, deps)` on 4.12.0 and on
-  main as of 24 Dec — which is
+- `Unanimous-Inc/packages`, the catalog the manifest names, exists and is public, but it has no
+  hel release yet: no tag, no tarball and no index line, so `loki add hel` answers
+  `catalog: hel is not in https://raw.githubusercontent.com/Unanimous-Inc/packages/main/index.tdm`;
+- tandem's package manager refuses the keys this manifest carries. `tandem pkg .` prints
+  `package.tdm:4: unknown key 'compiler' (name, entry, deps)` on 4.12.0 and on main, which is
   [tandem#542](https://github.com/Unanimous-Inc/tandem/issues/542), open.
 
 So a consumer writes the path by hand:
@@ -35,9 +35,10 @@ So a consumer writes the path by hand:
 deps = ["../hel"]
 ```
 
-and, inside tandem source, imports by relative path until the compiler's bare-name resolution
-lands (`import { make, execute, host } from "../hel/src/index.tdm"`), and then as
-`from "hel"`.
+and, inside tandem source, imports by relative path
+(`import { make, execute, host } from "../hel/src/index.tdm"`). Bare-name resolution has landed:
+once hel is installed as a package, or checked out in the project's `vendor/hel` or `hel/`
+directory, `import { make, execute, host } from "hel"` resolves to `entry`.
 
 ## Running it
 
