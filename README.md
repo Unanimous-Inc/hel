@@ -15,29 +15,22 @@ Node under it: the lexer, parser, compiler, VM, heap and built-ins are tandem so
 
 ## Installing it
 
-The manifest is [`package.tdm`](package.tdm): `name = "hel"`, `entry = "src/main.tdm"`,
+The manifest is [`package.tdm`](package.tdm): `name = "hel"`, `entry = "src/index.tdm"`,
 `compiler = "4.12.0"` (a floor, not a pin), `require = []`.
 
-**Today hel installs from this repository by path, not from a catalog.** `loki add hel` is the
-intended path and does not work yet, for two reasons that are outside this tree:
+**hel is not published in the catalog yet**, so a consumer adds this checkout as a dependency
+from its own project:
 
-- `Unanimous-Inc/packages`, the catalog the manifest names, does not exist, so there is nothing to
-  resolve `hel` to a tarball URL and sha256;
-- tandem's package manager refuses the keys this manifest carries —
-  `tandem pkg .` prints `package.tdm:4: unknown key 'compiler' (name, entry, deps)` on 4.12.0 and on
-  main as of 24 Dec — which is
-  [tandem#542](https://github.com/Unanimous-Inc/tandem/issues/542), open.
-
-So a consumer writes the path by hand:
-
-```tandem
-# package.tdm of the consuming project
-deps = ["../hel"]
+```sh
+loki add ../hel
 ```
 
-and, inside tandem source, imports by relative path until the compiler's bare-name resolution
-lands (`import { make, execute, host } from "../hel/src/index.tdm"`), and then as
-`from "hel"`.
+A consumer never writes the package's layout by hand: the manifest names the entry module, and
+tandem source imports the package by its bare name:
+
+```tandem
+import { make, execute, host } from "hel";
+```
 
 ## Running it
 
@@ -61,7 +54,7 @@ The CLI has six commands: `run` (with `--suspend-to <state>`), `eval`, `install`
 ## Using it from tandem
 
 ```tandem
-import { make, execute, host, host_async, fail } from "../hel/src/index.tdm";
+import { make, execute, host, host_async, fail } from "hel";
 
 const hosts = new Map();
 hosts.set("double", host((args: any[], call: any): any => Number(args[0]) * 2));

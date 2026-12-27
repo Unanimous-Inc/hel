@@ -1,6 +1,6 @@
 # hel -- a confined, resumable JavaScript runtime, as a loki package.
 name     = "hel"
-entry    = "src/main.tdm"
+entry    = "src/index.tdm"
 compiler = "4.12.0"
 catalog  = "https://raw.githubusercontent.com/Unanimous-Inc/packages/main/index.tdm"
 deps     = []
