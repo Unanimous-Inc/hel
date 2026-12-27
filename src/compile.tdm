@@ -45,6 +45,8 @@ class TryCtx {
   catchPc: number = -1;
   finallyPc: number = -1;
   jumps: number[] = [];
+  hasFinally: boolean = false;
+  phase: string = "try";
 }
 
 class LoopCtx {
@@ -602,19 +604,54 @@ class Compiler {
     this.loops.pop();
   }
 
+  // A handler is on the frame's handler stack in the try body, in the catch body only when the try
+  // has a finally (the handler stays so the finally still runs), and through the finally body
+  // until OP_FINALLY_END pops it.
+  handler_live(ctx: TryCtx): boolean {
+    return !(ctx.phase == "catch" && !ctx.hasFinally);
+  }
+
   do_return(line: number): void {
-    // A return inside a try that has a finally runs the finally first.
+    // A return inside a try that has a finally runs the finally first: pop the handlers of the
+    // tries it leaves, store the completion in the target's handler and jump to its finally.
     let i = this.tries.length - 1;
     while (i >= 0) {
-      if (this.tries[i].finallyPc == -1) {
+      const ctx = this.tries[i];
+      if (!ctx.hasFinally || ctx.phase == "finally") {
         i = i - 1;
         continue;
       }
-      const ctx = this.tries[i];
+      let m = this.tries.length - 1;
+      while (m > i) {
+        if (this.handler_live(this.tries[m])) {
+          this.emit(OP_POP_HANDLER, null, null, line);
+        }
+        m = m - 1;
+      }
       this.emit(OP_SET_COMPLETION, "return", null, line);
       const j = this.emit(OP_JMP, -1, null, line);
       ctx.jumps.push(j);
       return;
+    }
+    // No finally to run. A finally body being left abruptly must not run a second time, so its
+    // handler is popped before the return.
+    let f = -1;
+    let m = this.tries.length - 1;
+    while (m >= 0) {
+      if (this.tries[m].phase == "finally") {
+        f = m;
+        break;
+      }
+      m = m - 1;
+    }
+    if (f >= 0) {
+      let k = this.tries.length - 1;
+      while (k >= f) {
+        if (this.handler_live(this.tries[k])) {
+          this.emit(OP_POP_HANDLER, null, null, line);
+        }
+        k = k - 1;
+      }
     }
     this.emit(OP_RETURN, null, null, line);
   }
