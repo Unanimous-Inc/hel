@@ -1351,51 +1351,62 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
 
   // ---- Array.prototype ----
   if (name == "Array.prototype.push") {
-    const arr = as_array(rt, thisVal, "push");
+    const recv = receiver(rt, thisVal, "push");
+    let len = length_of(rt, recv);
     let i = 0;
     while (i < args.length) {
-      arr.items.push(args[i]);
+      set_el(rt, recv, len, args[i]);
+      len = len + 1;
       i = i + 1;
     }
-    return arr.items.length;
+    set_length(rt, recv, len);
+    return len;
   }
   if (name == "Array.prototype.pop") {
-    const arr = as_array(rt, thisVal, "pop");
-    if (arr.items.length == 0) {
+    const recv = receiver(rt, thisVal, "pop");
+    const len = length_of(rt, recv);
+    if (len == 0) {
+      set_length(rt, recv, 0);
       return undefined;
     }
-    return arr.items.pop();
+    const value = get_el(rt, recv, len - 1);
+    delete_el(rt, recv, len - 1);
+    set_length(rt, recv, len - 1);
+    return value;
   }
   if (name == "Array.prototype.shift") {
-    const arr = as_array(rt, thisVal, "shift");
-    if (arr.items.length == 0) {
+    const recv = receiver(rt, thisVal, "shift");
+    const len = length_of(rt, recv);
+    if (len == 0) {
+      set_length(rt, recv, 0);
       return undefined;
     }
-    const first = arr.items[0];
-    const out: any[] = [];
+    const first = get_el(rt, recv, 0);
     let i = 1;
-    while (i < arr.items.length) {
-      out.push(arr.items[i]);
+    while (i < len) {
+      set_el(rt, recv, i - 1, get_el(rt, recv, i));
       i = i + 1;
     }
-    arr.items = out;
+    delete_el(rt, recv, len - 1);
+    set_length(rt, recv, len - 1);
     return first;
   }
   if (name == "Array.prototype.unshift") {
-    const arr = as_array(rt, thisVal, "unshift");
-    const out: any[] = [];
-    let i = 0;
-    while (i < args.length) {
-      out.push(args[i]);
-      i = i + 1;
+    const recv = receiver(rt, thisVal, "unshift");
+    const len = length_of(rt, recv);
+    const count = args.length;
+    let i = len - 1;
+    while (i >= 0) {
+      set_el(rt, recv, i + count, get_el(rt, recv, i));
+      i = i - 1;
     }
     i = 0;
-    while (i < arr.items.length) {
-      out.push(arr.items[i]);
+    while (i < count) {
+      set_el(rt, recv, i, args[i]);
       i = i + 1;
     }
-    arr.items = out;
-    return arr.items.length;
+    set_length(rt, recv, len + count);
+    return len + count;
   }
   if (name == "Array.prototype.slice") {
     const arr = as_array(rt, thisVal, "slice");
