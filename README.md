@@ -224,21 +224,20 @@ The table below is `script/test262-table.sh` run against the tree at its 24 Dec 
 per run with a 180 s cap, each judged by its own frontmatter (negative tests must fail in the phase
 and with the error type they name). Areas below are the top two path segments; the per-directory
 rows, with failure reasons, come from `bin/hel test262 test262/cases/<dir>`. The Array row was
-re-measured on 27 Dec on the current tree at 1-minute load 4–22 (printed before and after each run):
-pop 10/19, join 11/16, reverse 7/12, concat 1/14, isArray 20/23, forEach 81/176, filter 102/213,
-reduce 103/247, map 105/188 and slice 4/46 (both now complete inside the cap; before the array
-length guards map was 91/182 measured plus 6 files that hit the cap and slice 2/44 plus 2). The
-other rows are the 24 Dec baseline.
+re-measured on 27 Dec on the current tree at 1-minute load 7–9 (printed before and after each run):
+pop 11/19, join 11/16, reverse 7/12, concat 6/14, isArray 20/23, forEach 94/176, filter 117/213,
+reduce 114/247, map 110/188 and slice 41/46 (both complete inside the cap). The other rows are the
+24 Dec baseline.
 
 | area | pass | total | share |
 |---|---:|---:|---:|
-| built-ins/Array | 444 | 954 | 46.5% |
+| built-ins/Array | 531 | 954 | 55.7% |
 | built-ins/Math | 63 | 75 | 84.0% |
 | built-ins/Object | 43 | 103 | 41.7% |
 | built-ins/String | 136 | 401 | 33.9% |
 | language/expressions | 250 | 316 | 79.1% |
 | language/statements | 195 | 321 | 60.7% |
-| **total** | **1131** | **2170** | **52.1%** |
+| **total** | **1218** | **2170** | **56.1%** |
 
 Two of the 62 selected directories are not in that total: `built-ins/Array/prototype/indexOf` and
 `built-ins/Array/prototype/push` each hit the 180 s cap without printing a total. The per-area table
@@ -249,10 +248,10 @@ is regenerated with `make test262`.
 array-like receiver — an object with a `length` and indexed properties, or a string — so
 `Array.prototype.slice.call(arrayLike)`, `Array.from(arrayLike)` and the rest work the way the
 reference defines them. What remains is the object model around them: properties have no
-descriptors, so `Array.prototype`'s methods are enumerable own properties and `Object.keys` lists
-them; `Array.prototype` has no `Object.prototype` above it; `Symbol.isConcatSpreadable` and
-`Symbol.species` are not supported; `keys`, `values` and `entries` answer arrays rather than
-iterators; and a hole reads as `undefined` rather than being preserved. The fractional-index crash
+descriptors, so `Array.prototype`'s and `Object.prototype`'s methods are enumerable own properties
+and `Object.keys` lists them; `Symbol.isConcatSpreadable` and `Symbol.species` are not supported;
+`keys`, `values` and `entries` answer arrays rather than iterators; and a hole reads as `undefined`
+rather than being preserved. The fractional-index crash
 that used to abort the slice directory is fixed: `norm_index` truncates toward zero before clamping,
 so `[1,2,3].slice(0.5, 2.5)` answers instead of aborting. An array's own `length` is a uint32:
 setting it to a negative number, a fraction, `NaN` or anything above 2^32 - 1 throws `RangeError`
@@ -276,7 +275,10 @@ for the built-in constructors and a program's own functions; `await` at the host
 literals with `${}` interpolation, nesting and escapes; the string, array, number, object, Math and
 JSON methods listed in `src/builtins.tdm`. Array methods live on `Array.prototype` (itself an array)
 and accept any array-like receiver — an object with a `length` and indexed properties, or a string —
-so `Array.prototype.slice.call(arrayLike)` works.
+so `Array.prototype.slice.call(arrayLike)` works. `Object.prototype` is the root of the chain
+(`hasOwnProperty`, `toString`, `valueOf`, `isPrototypeOf`, `propertyIsEnumerable`,
+`toLocaleString`); objects, arrays, errors, `Math` and `JSON` inherit it, and `Object.create(null)`
+has no prototype.
 
 Named boundaries — each a `SyntaxError` or a `ReferenceError` that names the construct, not a silent
 misparse: classes, generators, destructuring, regexp literals and `RegExp`, `Symbol`, `BigInt`,
