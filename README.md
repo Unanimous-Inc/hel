@@ -15,7 +15,7 @@ Node under it: the lexer, parser, compiler, VM, heap and built-ins are tandem so
 
 ## Installing it
 
-The manifest is [`package.tdm`](package.tdm): `name = "hel"`, `entry = "src/main.tdm"`,
+The manifest is [`package.tdm`](package.tdm): `name = "hel"`, `entry = "src/index.tdm"`,
 `compiler = "4.12.0"` (a floor, not a pin), `require = []`.
 
 **Today hel installs from this repository by path, not from a catalog.** `loki add hel` is the
