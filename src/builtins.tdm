@@ -824,6 +824,12 @@ fn object_tag(rt: any, v: any): string {
     return "Boolean";
   }
   const o = v as HObj;
+  if (v === rt.globals.props.get("Math")) {
+    return "Math";
+  }
+  if (v === rt.globals.props.get("JSON")) {
+    return "JSON";
+  }
   if (o.brand == "array") {
     return "Array";
   }
