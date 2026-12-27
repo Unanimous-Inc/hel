@@ -171,6 +171,12 @@ class Compiler {
       this.hoist_node(node.c);
       return;
     }
+    if (node.k == "switch") {
+      for (const clause of node.list) {
+        this.hoist(clause.list);
+      }
+      return;
+    }
   }
 
   // Function declarations are defined at entry, in source order.
@@ -198,6 +204,10 @@ class Compiler {
           this.define_functions([node.a, node.b, node.c]);
         } else if (node.k == "label") {
           this.define_functions([node.a]);
+        } else if (node.k == "switch") {
+          for (const clause of node.list) {
+            this.define_functions(clause.list);
+          }
         }
       }
       i = i + 1;
