@@ -6,7 +6,8 @@ const r = execute(prog, "return [typeof Object, typeof Function, typeof Reflect,
 assert(r.get("value") === "[\"function\",\"undefined\",\"undefined\",\"undefined\",\"undefined\"]",
   "the globals are the subset's own: " + r.get("value"));
 
+// The constructor an array inherits is the language's own Array, not an embedder class.
 const p2 = make(new Map());
-const r2 = execute(p2, "return [1, 2, 3].constructor;");
-assert(r2.get("value") === "null", "no constructor escapes as a function");
+const r2 = execute(p2, "return [[1, 2, 3].constructor === Array, typeof [1, 2, 3].constructor];");
+assert(r2.get("value") === "[true,\"function\"]", "the constructor is the language's own Array: " + r2.get("value"));
 println("noseurface ok");
