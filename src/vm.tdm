@@ -1247,6 +1247,10 @@ export fn invoke_sync(rt: Rt, callee: any, thisVal: any, args: any[]): any {
   if (rt.pending != null) {
     throw new JsThrow(make_error(rt.heap, "TypeError", "a host call that suspends cannot run inside a built-in callback here"));
   }
+  if (rt.frames.length == base) {
+    rt.baseLevel = savedBase;
+    return rt.native_value;
+  }
   const status = run(rt);
   rt.baseLevel = savedBase;
   if (status == RUN_SUSPENDED) {
