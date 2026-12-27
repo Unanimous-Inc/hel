@@ -55,4 +55,18 @@ check("let log = \"\"; function f() { try { try { return 1; } finally { log = lo
 check("let log = \"\"; function f() { try { try { return 1; } finally { return 2; } } finally { log = log + \"o\"; } } return [f(), log];", "[2,\"o\"]", "a return in an inner finally still runs the outer finally");
 check("let log = \"\"; function f() { try { try { throw 1; } finally { throw 2; } } finally { log = log + \"o\"; } } try { f(); } catch (e) { return [e, log]; }", "[2,\"o\"]", "a throw in an inner finally still runs the outer finally");
 
+// handlers do not leak when a loop is left through a try or catch.
+fails("for (let i = 0; i < 1; i++) { try { break; } catch (e) { return \"caught\"; } } throw 1;", "Uncaught", "break out of a try/catch does not leave its catch handler behind");
+fails("for (let i = 0; i < 2; i++) { try { if (i == 0) { continue; } } catch (e) { return \"caught\"; } } throw 1;", "Uncaught", "continue out of a try/catch does not leave its catch handler behind");
+check("let log = \"\"; try { for (let i = 0; i < 1; i++) { try { break; } catch (e) { log = log + \"c\"; } } log = log + \"after\"; } finally { log = log + \"o\"; } return log;", "\"aftero\"", "a break out of a try/catch inside a try keeps the enclosing finally for the end");
+check("let log = \"\"; for (let i = 0; i < 3; i++) { try { if (i == 1) { break; } log = log + i; } catch (e) { log = log + \"c\"; } } return log;", "\"0\"", "a break out of a try/catch leaves the loop");
+check("let log = \"\"; function f() { for (let i = 0; i < 3; i++) { try { return \"ret\"; } catch (e) { return \"caught\"; } } return \"after\"; } return f();", "\"ret\"", "a return out of a try/catch leaves the function");
+check("let log = \"\"; for (let i = 0; i < 2; i++) { try { if (i == 0) { throw \"x\"; } } catch (e) { log = log + e; } } return log;", "\"x\"", "a throw caught inside a loop keeps the loop running");
+
+// finally around switch and loops.
+check("let log = \"\"; function f(x) { switch (x) { case 1: try { return \"ret\"; } finally { log = log + \"f\"; } } return \"after\"; } return [f(1), log];", "[\"ret\",\"f\"]", "return in a try inside a switch runs the finally");
+check("let log = \"\"; function f(x) { switch (x) { case 1: try { throw 1; } catch (e) { return \"ret\"; } finally { log = log + \"f\"; } } return \"after\"; } return [f(1), log];", "[\"ret\",\"f\"]", "return in a catch inside a switch runs the finally");
+check("let log = \"\"; for (let i = 0; i < 3; i++) { try { if (i == 1) { continue; } log = log + i; } finally { log = log + \"f\"; } } return log;", "\"0ff2f\"", "continue in a try body runs the finally");
+check("let log = \"\"; for (const x of [1, 2, 3]) { try { if (x == 2) { break; } log = log + x; } finally { log = log + \"f\"; } } return log;", "\"1ff\"", "break in a for-of try body runs the finally");
+check("let log = \"\"; for (const x of [1, 2, 3]) { try { if (x == 2) { continue; } log = log + x; } finally { log = log + \"f\"; } } return log;", "\"1ff3f\"", "continue in a for-of try body runs the finally");
 println("try finally ok");
