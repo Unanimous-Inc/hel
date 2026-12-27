@@ -4,7 +4,7 @@
 import {
   HObj, Heap, JsThrow, new_object, new_array, make_error, is_callable, is_nullish, is_num, is_str,
   is_bool, truthy, to_number, to_string, js_typeof, strict_eq, same_value, same_value_zero, loose_eq, to_int32,
-  to_uint32, to_length, trim_space,
+  to_uint32, to_length, valid_array_length, trim_space,
 } from "./value.tdm";
 
 export fn is_index_key(key: string): boolean {
@@ -712,6 +712,9 @@ fn set_length(rt: any, v: any, n: number): void {
   }
   const o = v as HObj;
   if (o.brand == "array") {
+    if (!valid_array_length(n)) {
+      fail(rt, "RangeError", "Invalid array length");
+    }
     if (n < o.items.length) {
       const trimmed: any[] = [];
       let j = 0;
