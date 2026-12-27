@@ -833,6 +833,12 @@ class Parser {
       n.s = tok.v as string;
       return n;
     }
+    if (tok.t == "tpl_nosub") {
+      this.next();
+      const n = mk("str", tok.line, tok.col);
+      n.s = tok.v as string;
+      return n;
+    }
     if (tok.t == "punct") {
       const v = tok.v as string;
       if (v == "(") {
