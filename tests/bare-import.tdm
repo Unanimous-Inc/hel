@@ -1,0 +1,8 @@
+// A consumer imports the package by its bare name; the manifest's entry is
+// src/index.tdm, so make and execute are the library surface it lands on.
+import { make, execute } from "hel";
+
+const result = execute(make(new Map()), "return 1 + 2;");
+assert(result.get("ok") == true);
+assert(result.get("value") == 3);
+println("bare-import ok");
