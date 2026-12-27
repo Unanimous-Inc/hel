@@ -762,6 +762,20 @@ class Compiler {
       this.emit(OP_PUSH, node.s, null, node.line);
       return;
     }
+    if (k == "template") {
+      this.emit(OP_PUSH, node.list[0], null, node.line);
+      let i = 1;
+      while (i < node.list.length) {
+        this.expression(node.list[i]);
+        this.emit(OP_ADD, null, null, node.line);
+        if (i + 1 < node.list.length) {
+          this.emit(OP_PUSH, node.list[i + 1], null, node.line);
+          this.emit(OP_ADD, null, null, node.line);
+        }
+        i = i + 2;
+      }
+      return;
+    }
     if (k == "bool") {
       this.emit(OP_PUSH, node.n == 1, null, node.line);
       return;
