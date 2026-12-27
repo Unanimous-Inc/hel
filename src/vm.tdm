@@ -531,8 +531,25 @@ export fn run(rt: Rt): number {
     } catch (e) {
       if (e is JsThrow) {
         const thrown = e as JsThrow;
-        throw_value(rt, f, thrown.value);
-        continue;
+        let caught = false;
+        while (rt.frames.length > rt.baseLevel) {
+          const cur = rt.frames[rt.frames.length - 1];
+          try {
+            throw_value(rt, cur, thrown.value);
+            caught = true;
+            break;
+          } catch (e2) {
+            if (e2 is JsThrow) {
+              rt.frames.pop();
+              continue;
+            }
+            throw e2;
+          }
+        }
+        if (caught) {
+          continue;
+        }
+        throw thrown;
       }
       throw e;
     }
