@@ -62,6 +62,7 @@ export fn tokenize(src: string): Tok[] {
   let col = 1;
   let nl = false;
   const n = src.length;
+  const tplStack: number[] = [];
 
   while (i < n) {
     const ch = src[i];
@@ -255,7 +256,8 @@ export fn tokenize(src: string): Tok[] {
       continue;
     }
 
-    // Template literals: a chunk ending in a backtick is a plain string.
+    // Template literals: a chunk ending in a backtick is a plain string; a chunk ending in `${`
+    // opens an interpolation whose closing `}` resumes the template.
     if (ch == "`") {
       const chunk = scan_template_chunk(src, i + 1, line, col + 1, startLine, startCol);
       i = chunk.next;
@@ -267,7 +269,39 @@ export fn tokenize(src: string): Tok[] {
         out.push(t);
         continue;
       }
-      throw new SyntaxIssue("Template literal interpolation is not supported", startLine, startCol);
+      t.t = "tpl_head";
+      t.v = chunk.s;
+      out.push(t);
+      tplStack.push(0);
+      continue;
+    }
+
+    // Inside an interpolation, braces nest; the `}` at depth zero closes it and resumes the
+    // template chunk that follows.
+    if (ch == "{" && tplStack.length > 0) {
+      tplStack[tplStack.length - 1] = tplStack[tplStack.length - 1] + 1;
+    }
+    if (ch == "}" && tplStack.length > 0) {
+      const depth = tplStack[tplStack.length - 1];
+      if (depth == 0) {
+        tplStack.pop();
+        const chunk = scan_template_chunk(src, i + 1, line, col + 1, startLine, startCol);
+        i = chunk.next;
+        line = chunk.line;
+        col = chunk.col;
+        if (chunk.term == "`") {
+          t.t = "tpl_tail";
+          t.v = chunk.s;
+          out.push(t);
+          continue;
+        }
+        t.t = "tpl_middle";
+        t.v = chunk.s;
+        out.push(t);
+        tplStack.push(0);
+        continue;
+      }
+      tplStack[tplStack.length - 1] = depth - 1;
     }
 
     // Punctuators, longest first.
