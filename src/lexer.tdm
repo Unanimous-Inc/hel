@@ -255,9 +255,19 @@ export fn tokenize(src: string): Tok[] {
       continue;
     }
 
-    // Template literals are a named boundary, not a silent misparse.
+    // Template literals: a chunk ending in a backtick is a plain string.
     if (ch == "`") {
-      throw new SyntaxIssue("Template literals are not supported", startLine, startCol);
+      const chunk = scan_template_chunk(src, i + 1, line, col + 1, startLine, startCol);
+      i = chunk.next;
+      line = chunk.line;
+      col = chunk.col;
+      if (chunk.term == "`") {
+        t.t = "tpl_nosub";
+        t.v = chunk.s;
+        out.push(t);
+        continue;
+      }
+      throw new SyntaxIssue("Template literal interpolation is not supported", startLine, startCol);
     }
 
     // Punctuators, longest first.
@@ -409,4 +419,87 @@ fn read_escape(src: string, at: number, line: number, col: number): EscResult {
   r.next = at + 1;
   r.consumed = 1;
   return r;
+}
+
+class TplChunk {
+  s: string = "";
+  next: number = 0;
+  line: number = 1;
+  col: number = 1;
+  term: string = "";
+}
+
+// One template chunk: the cooked text up to the closing backtick or the next `${`. Source line
+// terminators normalize to `\n` in the cooked value, and escapes are the string escapes.
+fn scan_template_chunk(src: string, at: number, line: number, col: number, startLine: number, startCol: number): TplChunk {
+  const r = new TplChunk();
+  let i = at;
+  let ln = line;
+  let cl = col;
+  let s = "";
+  while (i < src.length) {
+    const c = src[i];
+    if (c == "`") {
+      r.s = s;
+      r.next = i + 1;
+      r.line = ln;
+      r.col = cl + 1;
+      r.term = "`";
+      return r;
+    }
+    if (c == "$" && i + 1 < src.length && src[i + 1] == "{") {
+      r.s = s;
+      r.next = i + 2;
+      r.line = ln;
+      r.col = cl + 2;
+      r.term = "${";
+      return r;
+    }
+    if (c == "\\") {
+      const esc = read_escape(src, i + 1, ln, cl);
+      s = s + esc.s;
+      const raw = src.slice(i + 1, esc.next);
+      let q = 0;
+      while (q < raw.length) {
+        const rc = raw[q];
+        if (rc == "\r") {
+          if (q + 1 < raw.length && raw[q + 1] == "\n") {
+            q = q + 1;
+          }
+          ln = ln + 1;
+          cl = 1;
+        } else if (rc == "\n") {
+          ln = ln + 1;
+          cl = 1;
+        } else {
+          cl = cl + 1;
+        }
+        q = q + 1;
+      }
+      i = esc.next;
+      continue;
+    }
+    if (c == "\r") {
+      s = s + "\n";
+      if (i + 1 < src.length && src[i + 1] == "\n") {
+        i = i + 2;
+      } else {
+        i = i + 1;
+      }
+      ln = ln + 1;
+      cl = 1;
+      continue;
+    }
+    if (c == "\n") {
+      s = s + "\n";
+      i = i + 1;
+      ln = ln + 1;
+      cl = 1;
+      continue;
+    }
+    s = s + c;
+    i = i + 1;
+    cl = cl + 1;
+  }
+  throw new SyntaxIssue("Unterminated template literal", startLine, startCol);
 }
