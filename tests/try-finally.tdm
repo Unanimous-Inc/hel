@@ -34,4 +34,17 @@ check("function f() { for (let i = 0; i < 3; i++) { try { return \"ret\"; } fina
 check("let log = \"\"; for (let i = 0; i < 1; i++) { try { try { break; } finally { log = log + \"i\"; } } finally { log = log + \"o\"; } } return log;", "\"io\"", "nested finallys run inner then outer on break");
 check("let log = \"\"; try { for (let i = 0; i < 3; i++) { try { if (i == 1) { break; } log = log + i; } finally { log = log + \"f\"; } } log = log + \"after\"; } finally { log = log + \"o\"; } return log;", "\"0ffaftero\"", "a break inside a loop inside a try does not run the enclosing finally");
 
+// throw through finally and across frames.
+check("let log = \"\"; try { try { throw 1; } finally { log = log + \"f\"; } } catch (e) { return [e, log]; }", "[1,\"f\"]", "a throw in a try body runs the finally and reaches the enclosing catch");
+check("let log = \"\"; try { try { throw 1; } catch (e) { throw 2; } finally { log = log + \"f\"; } } catch (e) { return [e, log]; }", "[2,\"f\"]", "a throw in a catch body runs the finally and reaches the enclosing catch");
+check("let log = \"\"; function f() { try { throw 1; } finally { log = log + \"f\"; } } try { f(); } catch (e) { return [e, log]; }", "[1,\"f\"]", "a throw through a finally in a callee reaches the caller's catch");
+check("let log = \"\"; function f() { try { throw 1; } catch (e) { throw 2; } finally { log = log + \"f\"; } } try { f(); } catch (e) { return [e, log]; }", "[2,\"f\"]", "a throw from a catch through a finally in a callee reaches the caller's catch");
+check("function f() { try { return 1; } finally { throw 2; } } try { f(); } catch (e) { return e; }", "2", "a throw in the finally overrides a return and reaches the caller's catch");
+check("let log = \"\"; try { try { return 1; } finally { log = log + \"f\"; throw 2; } } catch (e) { return [e, log]; }", "[2,\"f\"]", "a throw in the finally overrides a return and reaches the same-frame catch");
+check("function f() { throw 1; } try { f(); } catch (e) { return e; }", "1", "a throw in a callee reaches the caller's catch");
+check("function f() { throw new RangeError(\"deep\"); } try { f(); } catch (e) { return e.name + \":\" + e.message; }", "\"RangeError:deep\"", "a callee's error keeps its name and message in the caller's catch");
+check("function g() { throw 3; } function f() { return g(); } try { f(); } catch (e) { return e; }", "3", "a throw unwinds two frames to the caller's catch");
+check("function f() { try { throw 1; } finally { log = log + \"f\"; } } let log = \"\"; try { f(); } catch (e) { return [e, log]; }", "[1,\"f\"]", "a callee's finally runs before the caller's catch");
+check("function f() { try { throw 1; } finally { log = log + \"f\"; } } let log = \"\"; try { try { f(); } catch (e) { throw e + 1; } } catch (e) { return [e, log]; }", "[2,\"f\"]", "a rethrow from a caller's catch reaches an outer catch");
+
 println("try finally ok");
