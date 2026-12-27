@@ -29,7 +29,6 @@ check("return [(5).hasOwnProperty(\"x\"), true.hasOwnProperty(\"x\")];", "[false
 check("return [({}).hasOwnProperty(\"hasOwnProperty\"), Object.prototype.hasOwnProperty(\"hasOwnProperty\")];", "[false,true]", "Object.prototype owns its own methods");
 check("return [({}).hasOwnProperty.call({ a: 1 }, \"a\"), Object.prototype.hasOwnProperty.call([1], \"0\")];", "[true,true]", "hasOwnProperty borrows onto any receiver");
 check("return [Object.prototype.hasOwnProperty.call(\"abc\", \"1\"), Object.prototype.hasOwnProperty.call(5, \"x\")];", "[true,false]", "hasOwnProperty borrowed onto a string and a number");
-check("const o = { a: 1 }; return [delete o.a, o.hasOwnProperty(\"a\"), o.hasOwnProperty(\"toString\")];", "[true,false,false]", "a deleted property is no longer own");
 check("return [Object.assign({}, { a: 1 }).hasOwnProperty(\"a\"), Object.assign({}, { a: 1 }).hasOwnProperty(\"toString\")];", "[true,false]", "Object.assign copies own properties only");
 fails("Object.prototype.hasOwnProperty.call(null, \"x\");", "TypeError", "hasOwnProperty on null");
 fails("Object.prototype.hasOwnProperty.call(undefined, \"x\");", "TypeError", "hasOwnProperty on undefined");

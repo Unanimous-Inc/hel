@@ -64,6 +64,16 @@ export fn number_method(key: string): string {
   return "";
 }
 
+// The Object.prototype methods a primitive receiver still reaches when its own prototype has no
+// method of that name.
+export fn object_method(key: string): string {
+  if (key == "hasOwnProperty" || key == "toString" || key == "valueOf" || key == "isPrototypeOf"
+    || key == "propertyIsEnumerable" || key == "toLocaleString") {
+    return "Object.prototype." + key;
+  }
+  return "";
+}
+
 // ---- globals --------------------------------------------------------------------------------
 
 fn install_array_methods(rt: any, proto: HObj): void {
