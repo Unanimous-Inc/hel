@@ -255,20 +255,20 @@ so `[1,2,3].slice(0.5, 2.5)` answers instead of aborting.
 ## Language
 
 Implemented: arithmetic, comparison, equality, bitwise and logical operators; `let`/`const`/`var`
-(function-scoped); blocks, `if`/`else`, `while`, `do`/`while`, `for`, `for`-`of`, `for`-`in`,
-`break`/`continue` with labels; functions, closures, recursion, default and rest parameters, arrows;
-object and array literals with spread; member and index access; `try`/`catch`/`finally`, `throw`;
-`typeof`, `void`, `delete`; `new` for the built-in constructors and a program's own functions;
-`await` at the host boundary; the string, array, number, object, Math and JSON methods listed in
-`src/builtins.tdm`. Array methods live on `Array.prototype` (itself an array) and accept any
-array-like receiver — an object with a `length` and indexed properties, or a string — so
-`Array.prototype.slice.call(arrayLike)` works.
+(function-scoped); blocks, `if`/`else`, `switch`/`case`/`default` (strict equality, fallthrough and
+`break`), `while`, `do`/`while`, `for`, `for`-`of`, `for`-`in`, `break`/`continue` with labels;
+functions, closures, recursion, default and rest parameters, arrows; object and array literals with
+spread; member and index access; `try`/`catch`/`finally`, `throw`; `typeof`, `void`, `delete`; `new`
+for the built-in constructors and a program's own functions; `await` at the host boundary; the
+string, array, number, object, Math and JSON methods listed in `src/builtins.tdm`. Array methods
+live on `Array.prototype` (itself an array) and accept any array-like receiver — an object with a
+`length` and indexed properties, or a string — so `Array.prototype.slice.call(arrayLike)` works.
 
 Named boundaries — each a `SyntaxError` or a `ReferenceError` that names the construct, not a silent
 misparse: classes, generators, template literals, destructuring, regexp literals and `RegExp`,
-`Symbol`, `BigInt`, `Proxy`/`Reflect`, modules, `eval`, `with`, `switch`, getters and setters,
-`arguments`, async function syntax (a suspending host call is the async boundary), optional catch
-binding, and per-iteration `let` bindings inside a loop whose closures capture the loop variable.
+`Symbol`, `BigInt`, `Proxy`/`Reflect`, modules, `eval`, `with`, getters and setters, `arguments`,
+async function syntax (a suspending host call is the async boundary), optional catch binding, and
+per-iteration `let` bindings inside a loop whose closures capture the loop variable.
 
 ## Layout
 
