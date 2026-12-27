@@ -99,6 +99,9 @@ export fn make_error(h: Heap, kind: string, message: string): HObj {
   e.emsg = message;
   e.props.set("name", kind);
   e.props.set("message", message);
+  if (h.objectProto != null) {
+    e.proto = h.objectProto;
+  }
   return e;
 }
 

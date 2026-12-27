@@ -197,6 +197,14 @@ export fn get_prop(rt: Rt, obj: any, key: string): any {
       if (key == "stack") {
         return o.ekind + ": " + o.emsg;
       }
+      let p: any = o.proto;
+      while (p is HObj) {
+        const po = p as HObj;
+        if (po.props.has(key)) {
+          return po.props.get(key);
+        }
+        p = po.proto;
+      }
       return undefined;
     }
     if (o.props.has(key)) {
