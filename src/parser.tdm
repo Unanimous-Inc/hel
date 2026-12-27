@@ -220,7 +220,7 @@ class Parser {
         throw new SyntaxIssue("Class declarations are not supported", tok.line, tok.col);
       }
       if (w == "switch") {
-        throw new SyntaxIssue("switch statements are not supported", tok.line, tok.col);
+        return this.switch_statement();
       }
       if (w == "with") {
         throw new SyntaxIssue("'with' is not supported", tok.line, tok.col);
@@ -441,6 +441,49 @@ class Parser {
     if (n.b == null && n.c == null) {
       throw new SyntaxIssue("A try needs a catch or a finally", tok.line, tok.col);
     }
+    return n;
+  }
+
+  switch_statement(): Node {
+    const tok = this.next();
+    const n = mk("switch", tok.line, tok.col);
+    this.expect("(");
+    n.a = this.expression();
+    this.expect(")");
+    this.expect("{");
+    let seenDefault = false;
+    while (!this.at_punct("}")) {
+      if (this.peek().t == "eof") {
+        const t2 = this.peek();
+        throw new SyntaxIssue("Expected '}' but found end of input", t2.line, t2.col);
+      }
+      const clause = mk("case", this.peek().line, this.peek().col);
+      if (this.at_word("case")) {
+        this.next();
+        clause.a = this.expression();
+        this.expect(":");
+      } else if (this.at_word("default")) {
+        if (seenDefault) {
+          const t2 = this.peek();
+          throw new SyntaxIssue("A switch can have only one default clause", t2.line, t2.col);
+        }
+        seenDefault = true;
+        this.next();
+        this.expect(":");
+      } else {
+        const t2 = this.peek();
+        throw new SyntaxIssue("Expected 'case' or 'default' but found " + describe(t2), t2.line, t2.col);
+      }
+      while (!this.at_punct("}") && !this.at_word("case") && !this.at_word("default")) {
+        if (this.peek().t == "eof") {
+          const t2 = this.peek();
+          throw new SyntaxIssue("Expected '}' but found end of input", t2.line, t2.col);
+        }
+        clause.list.push(this.statement());
+      }
+      n.list.push(clause);
+    }
+    this.expect("}");
     return n;
   }
 
