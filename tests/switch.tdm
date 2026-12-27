@@ -1,0 +1,27 @@
+// switch: the discriminant is evaluated once, cases are compared with strict equality, and a
+// matching clause falls through to the next one until a break.
+import { make, execute } from "../src/index.tdm";
+
+fn check(source: string, expected: string, label: string): void {
+  const r = execute(make(new Map()), source);
+  assert(r.get("ok") === true, label + " ran: " + String(r.get("error")));
+  assert(r.get("value") === expected, label + ": " + String(r.get("value")));
+}
+
+fn fails(source: string, kind: string, label: string): void {
+  const r = execute(make(new Map()), source);
+  assert(r.get("ok") === false, label + " must fail");
+  assert(r.get("error").get("kind") === kind, label + " fails as " + kind + ": " + String(r.get("error").get("kind")));
+}
+
+// Matching, default, and the values a case can compare.
+check("switch (2) { case 1: return \"one\"; case 2: return \"two\"; case 3: return \"three\"; } return \"none\";", "\"two\"", "a matching case runs");
+check("switch (9) { case 1: return \"one\"; case 2: return \"two\"; } return \"none\";", "\"none\"", "no matching case falls past the switch");
+check("switch (9) { case 1: return \"one\"; default: return \"other\"; }", "\"other\"", "default runs when no case matches");
+check("switch (1) { case 1: return \"one\"; default: return \"other\"; }", "\"one\"", "a matching case wins over default");
+check("switch (1) {} return \"empty\";", "\"empty\"", "an empty switch runs its discriminant and does nothing");
+check("switch (\"b\") { case \"a\": return 1; case \"b\": return 2; } return 0;", "2", "string cases compare by value");
+check("switch (true) { case false: return 0; case true: return 1; } return 2;", "1", "boolean cases");
+check("switch (null) { case undefined: return 0; case null: return 1; } return 2;", "1", "null and undefined are distinct cases");
+check("switch (undefined) { case null: return 0; case undefined: return 1; } return 2;", "1", "undefined matches its own case");
+println("switch basics ok");
