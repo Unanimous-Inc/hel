@@ -51,6 +51,7 @@ class LoopCtx {
   label: string = "";
   isLoop: boolean = true;
   isIter: boolean = false;
+  isSwitch: boolean = false;
   breaks: any[] = [];
   continues: any[] = [];
   contPc: number = -1;
@@ -569,18 +570,32 @@ class Compiler {
     let j = this.loops.length - 1;
     while (j >= 0) {
       const ctx = this.loops[j];
-      if (label == "" && !ctx.isLoop) {
-        j = j - 1;
-        continue;
-      }
-      if (label != "" && ctx.label != label) {
-        j = j - 1;
-        continue;
+      if (label == "") {
+        if (isBreak) {
+          if (!ctx.isLoop && !ctx.isSwitch) {
+            j = j - 1;
+            continue;
+          }
+        } else {
+          if (!ctx.isLoop) {
+            j = j - 1;
+            continue;
+          }
+        }
+      } else {
+        if (ctx.label != label) {
+          j = j - 1;
+          continue;
+        }
+        if (!isBreak && !ctx.isLoop) {
+          j = j - 1;
+          continue;
+        }
       }
       break;
     }
     if (j < 0) {
-      throw new SyntaxIssue(isBreak ? "break outside a loop" : "continue outside a loop", line, 1);
+      throw new SyntaxIssue(isBreak ? "break outside a loop or switch" : "continue outside a loop", line, 1);
     }
     const ctx = this.loops[j];
     if (!isBreak && ctx.isIter) {
