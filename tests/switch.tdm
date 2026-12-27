@@ -24,4 +24,11 @@ check("switch (\"b\") { case \"a\": return 1; case \"b\": return 2; } return 0;"
 check("switch (true) { case false: return 0; case true: return 1; } return 2;", "1", "boolean cases");
 check("switch (null) { case undefined: return 0; case null: return 1; } return 2;", "1", "null and undefined are distinct cases");
 check("switch (undefined) { case null: return 0; case undefined: return 1; } return 2;", "1", "undefined matches its own case");
+// Fallthrough, break, continue and labels.
+check("let out = \"\"; switch (1) { case 1: out = out + \"a\"; case 2: out = out + \"b\"; break; case 3: out = out + \"c\"; } return out;", "\"ab\"", "a case falls through to the next clause until break");
+check("let out = \"\"; switch (1) { case 1: out = out + \"a\"; break; case 2: out = out + \"b\"; } return out;", "\"a\"", "break leaves the switch");
+check("let out = \"\"; for (let i = 0; i < 3; i = i + 1) { switch (i) { case 1: continue; default: out = out + i; } out = out + \"x\"; } return out;", "\"0x2x\"", "continue inside a switch continues the enclosing loop");
+check("let out = \"\"; outer: for (let i = 0; i < 3; i = i + 1) { switch (i) { case 1: break outer; default: out = out + i; } out = out + \"x\"; } return out;", "\"0x\"", "a labelled break leaves the outer loop from inside a switch");
+check("let out = \"\"; switch (1) { case 1: switch (2) { case 2: out = \"inner\"; break; } out = out + \"-outer\"; break; } return out;", "\"inner-outer\"", "break in a nested switch leaves only the inner switch");
+check("let out = \"\"; switch (1) { case 1: out = out + \"a\"; default: out = out + \"d\"; case 2: out = out + \"b\"; } return out;", "\"adb\"", "fallthrough continues past default into the next clause");
 println("switch basics ok");
