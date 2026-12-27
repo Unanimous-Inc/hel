@@ -1134,6 +1134,9 @@ export fn describe(tok: Tok): string {
   if (tok.t == "str") {
     return "the string \"" + tok.v + "\"";
   }
+  if (tok.t == "tpl_nosub" || tok.t == "tpl_head" || tok.t == "tpl_middle" || tok.t == "tpl_tail") {
+    return "a template literal";
+  }
   if (tok.t == "num") {
     return "the number " + String(tok.v);
   }
