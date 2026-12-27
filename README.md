@@ -15,8 +15,9 @@ Node under it: the lexer, parser, compiler, VM, heap and built-ins are tandem so
 
 ## Installing it
 
-The manifest is [`package.tdm`](package.tdm): `name = "hel"`, `entry = "src/index.tdm"`,
-`compiler = "4.12.0"` (a floor, not a pin), `require = []`.
+The manifest is [`package.tdm`](package.tdm) (metadata: `name = "hel"`,
+`compiler = "4.12.0"`, the `loki.toon` pointer) plus [`loki.toon`](loki.toon) (install
+information: `entry: src/index.tdm`, `deps`, `require`, `catalog`).
 
 **hel is not published in the catalog yet**, so a consumer adds this checkout as a dependency
 from its own project:
