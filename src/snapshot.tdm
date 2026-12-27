@@ -108,16 +108,16 @@ export fn snapshot_text(rt: Rt): string {
     let j = 0;
     while (j < f.handlers.length) {
       const h = f.handlers[j];
-      handlers.push([h.get("catch"), h.get("finally"), h.get("depth")]);
+      let hc: any = null;
+      if (h.get("completion") != null) {
+        const c = h.get("completion") as Completion;
+        hc = [c.type, enc(c.value), c.target, c.depth];
+      }
+      handlers.push([h.get("catch"), h.get("finally"), h.get("depth"), h.get("state"), hc]);
       j = j + 1;
     }
-    let comp: any = null;
-    if (f.completion != null) {
-      const c = f.completion as Completion;
-      comp = [c.type, enc(c.value), c.target];
-    }
     frames.push([
-      f.fn, f.pc, enc_list(f.stack), enc(f.env), enc(f.thisVal), handlers, enc_list(f.args), comp,
+      f.fn, f.pc, enc_list(f.stack), enc(f.env), enc(f.thisVal), handlers, enc_list(f.args),
       f.ctorSlot ? 1 : 0,
     ]);
     i = i + 1;
@@ -238,7 +238,7 @@ export fn restore(rt: Rt, bytes: any[]): void {
     f.env = dec(heap, fr[3]);
     f.thisVal = dec(heap, fr[4]);
     f.args = dec_list(heap, fr[6]);
-    f.ctorSlot = fr[8] == 1;
+    f.ctorSlot = fr[7] == 1;
     const handlers = fr[5];
     f.handlers = [];
     let j = 0;
@@ -247,18 +247,20 @@ export fn restore(rt: Rt, bytes: any[]): void {
       h.set("catch", handlers[j][0]);
       h.set("finally", handlers[j][1]);
       h.set("depth", handlers[j][2]);
+      h.set("state", handlers[j][3]);
+      const hc = handlers[j][4];
+      if (hc == null) {
+        h.set("completion", null);
+      } else {
+        const c = new Completion();
+        c.type = hc[0];
+        c.value = dec(heap, hc[1]);
+        c.target = hc[2];
+        c.depth = hc[3];
+        h.set("completion", c);
+      }
       f.handlers.push(h);
       j = j + 1;
-    }
-    const comp = fr[7];
-    if (comp == null) {
-      f.completion = null;
-    } else {
-      const c = new Completion();
-      c.type = comp[0];
-      c.value = dec(heap, comp[1]);
-      c.target = comp[2];
-      f.completion = c;
     }
     rt.frames.push(f);
     i = i + 1;
