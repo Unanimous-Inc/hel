@@ -278,7 +278,10 @@ and accept any array-like receiver — an object with a `length` and indexed pro
 so `Array.prototype.slice.call(arrayLike)` works. `Object.prototype` is the root of the chain
 (`hasOwnProperty`, `toString`, `valueOf`, `isPrototypeOf`, `propertyIsEnumerable`,
 `toLocaleString`); objects, arrays, errors, `Math` and `JSON` inherit it, and `Object.create(null)`
-has no prototype.
+has no prototype. `delete` removes an own property and answers the reference's boolean: an array
+index clears the slot (a hole reads as `undefined`), an array's `length` and a string's index or
+`length` cannot be deleted, an inherited property is left alone, a declared name answers `false`,
+and a null or undefined receiver throws `TypeError`.
 
 Named boundaries — each a `SyntaxError` or a `ReferenceError` that names the construct, not a silent
 misparse: classes, generators, destructuring, regexp literals and `RegExp`, `Symbol`, `BigInt`,
