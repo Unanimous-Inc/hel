@@ -188,6 +188,9 @@ export fn get_prop(rt: Rt, obj: any, key: string): any {
       return undefined;
     }
     if (o.brand == "error") {
+      if (key == "name") {
+        return o.ekind;
+      }
       if (o.props.has(key)) {
         return o.props.get(key);
       }

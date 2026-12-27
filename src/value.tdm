@@ -97,7 +97,6 @@ export fn make_error(h: Heap, kind: string, message: string): HObj {
   const e = h.alloc("error");
   e.ekind = kind;
   e.emsg = message;
-  e.props.set("name", kind);
   e.props.set("message", message);
   if (h.objectProto != null) {
     e.proto = h.objectProto;
