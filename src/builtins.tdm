@@ -619,17 +619,6 @@ export fn parse_float(text: string): number {
 
 // ---- array helpers --------------------------------------------------------------------------
 
-fn as_array(rt: any, v: any, method: string): HObj {
-  if (!(v is HObj)) {
-    fail(rt, "TypeError", "Array.prototype." + method + " called on a non-array value");
-  }
-  const o = v as HObj;
-  if (o.brand != "array") {
-    fail(rt, "TypeError", "Array.prototype." + method + " called on a non-array value");
-  }
-  return o;
-}
-
 // An array method's receiver is any array-like: a real array, an object with a `length` and indexed
 // properties, or a string. These helpers are the one place that reads and writes such a receiver.
 fn receiver(rt: any, v: any, method: string): any {
@@ -1831,24 +1820,52 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
     return out;
   }
   if (name == "Array.prototype.keys" || name == "Array.prototype.values"
-    || name == "Array.prototype.entries" || name == "Array.prototype.copyWithin") {
-    const arr = as_array(rt, thisVal, "keys");
+    || name == "Array.prototype.entries") {
+    const recv = receiver(rt, thisVal, "keys");
+    const len = length_of(rt, recv);
     const out = new_array(rt.heap);
     let i = 0;
-    while (i < arr.items.length) {
+    while (i < len) {
       if (name == "Array.prototype.keys") {
         out.items.push(i);
       } else if (name == "Array.prototype.values") {
-        out.items.push(arr.items[i]);
-      } else if (name == "Array.prototype.entries") {
+        out.items.push(get_el(rt, recv, i));
+      } else {
         const pair = new_array(rt.heap);
         pair.items.push(i);
-        pair.items.push(arr.items[i]);
+        pair.items.push(get_el(rt, recv, i));
         out.items.push(pair);
       }
       i = i + 1;
     }
     return out;
+  }
+  if (name == "Array.prototype.copyWithin") {
+    const recv = receiver(rt, thisVal, "copyWithin");
+    const len = length_of(rt, recv);
+    const to = args.length > 0 ? norm_index(to_number(rt.heap, args[0]), len) : 0;
+    const from = args.length > 1 ? norm_index(to_number(rt.heap, args[1]), len) : 0;
+    const end = args.length > 2 && args[2] !== undefined ? norm_index(to_number(rt.heap, args[2]), len) : len;
+    let count = end - from;
+    if (count > len - to) {
+      count = len - to;
+    }
+    if (count > 0) {
+      if (from < to && to < from + count) {
+        let i = count - 1;
+        while (i >= 0) {
+          set_el(rt, recv, to + i, get_el(rt, recv, from + i));
+          i = i - 1;
+        }
+      } else {
+        let i = 0;
+        while (i < count) {
+          set_el(rt, recv, to + i, get_el(rt, recv, from + i));
+          i = i + 1;
+        }
+      }
+    }
+    return recv;
   }
 
   // ---- String.prototype ----
