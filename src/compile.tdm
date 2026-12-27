@@ -702,15 +702,29 @@ class Compiler {
         m = m - 1;
       }
     }
+    // Only tries inside the loop are left; a try that encloses the loop keeps its handler and its
+    // finally. The innermost try with a finally inside the loop is the one that runs first.
+    let target = -1;
     let t = this.tries.length - 1;
-    while (t >= 0) {
-      if (this.tries[t].finallyPc == -1) {
-        t = t - 1;
-        continue;
-      }
+    while (t >= ctx.finallyDepth) {
       const cctx = this.tries[t];
+      if (cctx.hasFinally && cctx.phase != "finally" && target < 0) {
+        target = t;
+      }
+      t = t - 1;
+    }
+    if (target >= 0) {
+      let m = this.tries.length - 1;
+      while (m > target) {
+        if (this.handler_live(this.tries[m])) {
+          this.emit(OP_POP_HANDLER, null, null, line);
+        }
+        m = m - 1;
+      }
+      const cctx = this.tries[target];
       this.emit(OP_SET_COMPLETION, "jump", -1, line);
       const setIdx = this.cur.code.length - 1;
+      this.cur.code[setIdx].c = ctx.finallyDepth;
       const jmpIdx = this.emit(OP_JMP, -1, null, line);
       cctx.jumps.push(jmpIdx);
       patch.idx = setIdx;
@@ -721,6 +735,13 @@ class Compiler {
         ctx.continues.push(patch);
       }
       return;
+    }
+    let m = this.tries.length - 1;
+    while (m >= ctx.finallyDepth) {
+      if (this.handler_live(this.tries[m])) {
+        this.emit(OP_POP_HANDLER, null, null, line);
+      }
+      m = m - 1;
     }
     patch.idx = this.emit(OP_JMP, -1, null, line);
     patch.kind = "jmp";
