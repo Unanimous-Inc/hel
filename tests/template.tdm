@@ -27,4 +27,16 @@ check("return `${new Error(\"boom\")}`;", "\"Error: boom\"", "an error stringifi
 check("return `${ { a: 1 } }`;", "\"[object Object]\"", "an object literal at the end of an interpolation");
 check("return `${1}${ { a: 2 }.a }${3}`;", "\"123\"", "an object literal between two interpolations");
 
+// Escapes and line terminators.
+check("return `a\\nb\\tc`;", "\"a\\nb\\tc\"", "escape sequences cook");
+check("return `\\`\\${x}\\``;", "\"`${x}`\"", "an escaped backtick and an escaped dollar brace stay literal");
+check("return `a\\\nb`;", "\"ab\"", "a backslash before a newline continues the line");
+check("return `line1\nline2`;", "\"line1\\nline2\"", "a template spans lines");
+check("return `a\r\nb`;", "\"a\\nb\"", "CRLF in a template normalizes to LF");
+check("return `a\rb`;", "\"a\\nb\"", "a lone CR in a template normalizes to LF");
+check("return `\\x41\\u0042\\u{43}`;", "\"ABC\"", "hex and unicode escapes cook");
+check("return `a\\0b`;", "\"a\\u0000b\"", "a NUL escape cooks");
+check("return `\\\\`;", "\"\\\\\"", "an escaped backslash before the closing backtick");
+check("return `cost $5 and a}b and a{b`;", "\"cost $5 and a}b and a{b\"", "a dollar without a brace and braces in the chunk stay literal");
+
 println("template ok");
