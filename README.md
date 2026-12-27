@@ -123,12 +123,12 @@ file — that is host code, not a capability the program has.
 
 `tests/confinement.tdm` pins both halves: `typeof fetch` is `"undefined"`, and calling `fetch`,
 `require`, `process.exit` or `new Date()` fails with a `ReferenceError` naming the name.
-`examples/no-ambient.js` tries the usual ambient doors on purpose; its first attempt ends the run
-with:
+`examples/no-ambient.js` tries the usual ambient doors on purpose, catches each failure and
+reports it:
 
 ```
 $ bin/hel run examples/no-ambient.js
-{"ok":false,"error":{"kind":"ReferenceError","message":"fetch is not defined","location":{"line":10,"column":1},"suggestions":[]},"logs":[]}
+{"ok":true,"type":"array","value":["ReferenceError: fetch is not defined","ReferenceError: require is not defined","ReferenceError: process is not defined","ReferenceError: Date is not defined"],"logs":[]}
 ```
 
 ### Limits: what is enforced and what is not
@@ -223,18 +223,22 @@ committed — `make test262` copies them from a local checkout.
 The table below is `script/test262-table.sh` run against the tree at its 24 Dec build, one directory
 per run with a 180 s cap, each judged by its own frontmatter (negative tests must fail in the phase
 and with the error type they name). Areas below are the top two path segments; the per-directory
-rows, with failure reasons, come from `bin/hel test262 test262/cases/<dir>`. The Array row predates
-the `Array.prototype` work described below and is due a re-measure on a quiet box.
+rows, with failure reasons, come from `bin/hel test262 test262/cases/<dir>`. The Array row was
+re-measured on 27 Dec on the current tree at 1-minute load 4–14 (printed before and after each run):
+pop 10/19, join 11/16, reverse 7/12, concat 1/14, isArray 20/23, forEach 81/176, filter 102/213,
+reduce 103/247, map 91/182 measured plus 6 files that hit the 180 s cap counted as failures, and
+slice 2/44 measured plus 2 files that hit the cap counted as failures. The other rows are the 24 Dec
+baseline.
 
 | area | pass | total | share |
 |---|---:|---:|---:|
-| built-ins/Array | 182 | 954 | 19.1% |
+| built-ins/Array | 428 | 954 | 44.9% |
 | built-ins/Math | 63 | 75 | 84.0% |
 | built-ins/Object | 43 | 103 | 41.7% |
 | built-ins/String | 136 | 401 | 33.9% |
 | language/expressions | 250 | 316 | 79.1% |
 | language/statements | 195 | 321 | 60.7% |
-| **total** | **869** | **2170** | **40.0%** |
+| **total** | **1115** | **2170** | **51.4%** |
 
 Two of the 62 selected directories are not in that total: `built-ins/Array/prototype/indexOf` and
 `built-ins/Array/prototype/push` each hit the 180 s cap without printing a total. The per-area table
@@ -250,7 +254,9 @@ them; `Array.prototype` has no `Object.prototype` above it; `Symbol.isConcatSpre
 `Symbol.species` are not supported; `keys`, `values` and `entries` answer arrays rather than
 iterators; and a hole reads as `undefined` rather than being preserved. The fractional-index crash
 that used to abort the slice directory is fixed: `norm_index` truncates toward zero before clamping,
-so `[1,2,3].slice(0.5, 2.5)` answers instead of aborting.
+so `[1,2,3].slice(0.5, 2.5)` answers instead of aborting. The capped files are all the same gap:
+`map`, `slice` and `indexOf` iterate a `length` of `Infinity` or up to 2^32 instead of throwing
+`RangeError`, and setting an array's `length` to 4294967295 fills every slot (push's `A3` test).
 
 ## Language
 
