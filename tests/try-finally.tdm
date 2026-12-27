@@ -24,4 +24,14 @@ check("function f() { try { throw 1; } finally { return 2; } } return f();", "2"
 check("let log = \"\"; function f() { try { return 1; } finally { try { throw 2; } catch (e) { log = log + \"c\"; } } } return [f(), log];", "[1,\"c\"]", "a throw caught inside the finally keeps the pending return");
 check("let log = \"\"; try { try { throw 1; } finally { try { throw 2; } catch (e) { log = log + \"c\"; } } } catch (e) { return [e, log]; }", "[1,\"c\"]", "a throw caught inside the finally keeps the pending throw");
 
+// break and continue through finally.
+check("let log = \"\"; for (let i = 0; i < 3; i++) { try { if (i == 1) { break; } log = log + i; } finally { log = log + \"f\"; } } return log;", "\"0ff\"", "break in a try body runs the finally");
+check("let log = \"\"; for (let i = 0; i < 3; i++) { try { throw i; } catch (e) { if (i == 1) { break; } log = log + i; } finally { log = log + \"f\"; } } return log;", "\"0ff\"", "break in a catch body runs the finally");
+check("const seen = []; for (let i = 0; i < 3; i++) { try { if (i == 1) { continue; } } finally { seen.push(i); } } return seen;", "[0,1,2]", "continue in a try body runs the finally once");
+check("const seen = []; for (let i = 0; i < 3; i++) { try { throw i; } catch (e) { if (i == 1) { continue; } } finally { seen.push(i); } } return seen;", "[0,1,2]", "continue in a catch body runs the finally once");
+check("let log = \"\"; for (let i = 0; i < 3; i++) { try { log = log + i; if (i == 1) { break; } } finally { if (i == 1) { continue; } log = log + \"f\"; } } return log;", "\"0f12f\"", "continue in the finally overrides a break");
+check("function f() { for (let i = 0; i < 3; i++) { try { return \"ret\"; } finally { if (i == 0) { break; } } } return \"after\"; } return f();", "\"after\"", "break in the finally overrides a return");
+check("let log = \"\"; for (let i = 0; i < 1; i++) { try { try { break; } finally { log = log + \"i\"; } } finally { log = log + \"o\"; } } return log;", "\"io\"", "nested finallys run inner then outer on break");
+check("let log = \"\"; try { for (let i = 0; i < 3; i++) { try { if (i == 1) { break; } log = log + i; } finally { log = log + \"f\"; } } log = log + \"after\"; } finally { log = log + \"o\"; } return log;", "\"0ffaftero\"", "a break inside a loop inside a try does not run the enclosing finally");
+
 println("try finally ok");
