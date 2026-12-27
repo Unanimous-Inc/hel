@@ -1,0 +1,77 @@
+// Array.prototype is a real prototype: the methods live on it, arrays inherit them, and every
+// method accepts an array-like receiver (an object with a length and indexed properties, or a
+// string) the way the reference does.
+import { make, execute } from "../src/index.tdm";
+
+fn check(source: string, expected: string, label: string): void {
+  const r = execute(make(new Map()), source);
+  assert(r.get("ok") === true, label + " ran: " + String(r.get("error")));
+  assert(r.get("value") === expected, label + ": " + String(r.get("value")));
+}
+
+fn fails(source: string, kind: string, label: string): void {
+  const r = execute(make(new Map()), source);
+  assert(r.get("ok") === false, label + " must fail");
+  assert(r.get("error").get("kind") === kind, label + " fails as " + kind + ": " + String(r.get("error").get("kind")));
+}
+
+// The prototype is an array, and arrays inherit from it.
+check("return [Array.isArray(Array.prototype), Array.prototype.length, Array.prototype.constructor === Array];", "[true,0,true]", "Array.prototype is an empty array whose constructor is Array");
+check("return [Object.getPrototypeOf([]) === Array.prototype, [].constructor === Array, [].map === Array.prototype.map];", "[true,true,true]", "arrays inherit their methods from Array.prototype");
+check("return [Object.getPrototypeOf(Array.prototype) === null, typeof Array.prototype.slice];", "[true,\"function\"]", "Array.prototype ends the chain and carries its methods");
+check("return [\"slice\" in [], \"nope\" in []];", "[true,false]", "in walks the prototype chain");
+
+// Borrowed methods on an array-like object.
+check("const o = { 0: \"a\", 1: \"b\", 2: \"c\", length: 3 }; return [Array.prototype.slice.call(o, 1), Array.prototype.join.call(o, \"-\"), Array.prototype.indexOf.call(o, \"b\"), Array.prototype.lastIndexOf.call(o, \"b\")];", "[[\"b\",\"c\"],\"a-b-c\",1,1]", "slice, join, indexOf and lastIndexOf borrow onto an array-like");
+check("const o = { 0: \"a\", 1: \"b\", length: 2 }; return Array.prototype.map.call(o, (x, i) => x + i);", "[\"a0\",\"b1\"]", "map borrows onto an array-like");
+check("const o = { 0: 1, 1: 2, 2: 3, 3: 4, length: 4 }; return Array.prototype.filter.call(o, x => x % 2 === 0);", "[2,4]", "filter borrows onto an array-like");
+check("const o = { 0: 1, 1: 2, 2: 3, length: 3 }; return Array.prototype.reduce.call(o, (a, b) => a + b, 10);", "16", "reduce borrows onto an array-like");
+check("const o = { 0: 1, 1: 2, 2: 3, length: 3 }; return Array.prototype.reduceRight.call(o, (a, b) => a + \"-\" + b);", "\"3-2-1\"", "reduceRight borrows onto an array-like");
+check("const o = { 0: 1, 1: 2, 2: 3, length: 3 }; return [Array.prototype.some.call(o, x => x === 2), Array.prototype.every.call(o, x => x > 0), Array.prototype.find.call(o, x => x > 1), Array.prototype.findIndex.call(o, x => x > 1), Array.prototype.findLast.call(o, x => x < 3), Array.prototype.findLastIndex.call(o, x => x < 3)];", "[true,true,2,1,2,1]", "some, every and find* borrow onto an array-like");
+check("const o = { 0: \"a\", 1: \"b\", length: 2 }; return [Array.prototype.at.call(o, -1), Array.prototype.at.call(o, -3), Array.prototype.at.call(o, 2)];", "[\"b\",null,null]", "at borrows onto an array-like and refuses an out-of-range index");
+check("const o = { 0: \"a\", 1: \"b\", 2: \"a\", length: 3 }; return [Array.prototype.indexOf.call(o, \"a\", 1), Array.prototype.lastIndexOf.call(o, \"a\", -2), Array.prototype.includes.call(o, \"b\", 1)];", "[2,0,true]", "indexOf, lastIndexOf and includes honour fromIndex");
+check("return [Array.prototype.includes.call({ 0: 0 / 0, length: 1 }, 0 / 0), Array.prototype.indexOf.call({ 0: 0 / 0, length: 1 }, 0 / 0)];", "[true,-1]", "includes uses SameValueZero and indexOf uses strict equality");
+check("const o = { 0: \"a\", 1: null, 2: undefined, length: 3 }; return Array.prototype.join.call(o, \"-\");", "\"a--\"", "join skips null and undefined");
+check("const o = { 0: \"a\", 1: \"b\", length: 2 }; return Array.prototype.toString.call(o);", "\"a,b\"", "toString borrows onto an array-like");
+check("return Array.prototype.toString.call({ join: () => \"custom\" });", "\"custom\"", "toString uses a receiver's own join");
+check("const o = { 0: \"a\", 1: \"b\", length: 2 }; return Array.prototype.concat.call(o, \"c\", [\"d\"]);", "[{\"0\":\"a\",\"1\":\"b\",\"length\":2},\"c\",\"d\"]", "concat appends a non-array receiver and spreads array arguments");
+
+// Mutating methods write back through the receiver and its length.
+check("const o = { 0: \"a\", 1: \"b\", length: 2 }; const n = Array.prototype.push.call(o, \"c\"); return [n, o.length, o[2]];", "[3,3,\"c\"]", "push writes the element and the length");
+check("const o = { 0: \"a\", 1: \"b\", length: 2 }; const v = Array.prototype.pop.call(o); return [v, o.length, o[1]];", "[\"b\",1,null]", "pop removes the last element and shortens the length");
+check("const o = { 0: \"a\", 1: \"b\", length: 2 }; const v = Array.prototype.shift.call(o); return [v, o.length, o[0]];", "[\"a\",1,\"b\"]", "shift removes the first element and moves the rest down");
+check("const o = { 0: \"a\", 1: \"b\", length: 2 }; const n = Array.prototype.unshift.call(o, \"z\"); return [n, o.length, o[0], o[1], o[2]];", "[3,3,\"z\",\"a\",\"b\"]", "unshift inserts at the front and moves the rest up");
+check("const o = { 0: \"a\", 1: \"b\", 2: \"c\", length: 3 }; const removed = Array.prototype.splice.call(o, 1, 1, \"x\", \"y\"); return [removed, o.length, o[0], o[1], o[2], o[3]];", "[[\"b\"],4,\"a\",\"x\",\"y\",\"c\"]", "splice removes and inserts through the receiver");
+check("const o = { 0: \"a\", 1: \"b\", 2: \"c\", length: 3 }; const r = Array.prototype.reverse.call(o); return [r === o, o[0], o[2]];", "[true,\"c\",\"a\"]", "reverse mutates the receiver and returns it");
+check("const o = { 0: 3, 1: 1, 2: 2, length: 3 }; Array.prototype.sort.call(o); return [o[0], o[1], o[2], o.length];", "[1,2,3,3]", "sort orders an array-like in place");
+check("const o = { 0: 3, 1: 1, 2: 2, length: 3 }; Array.prototype.sort.call(o, (a, b) => b - a); return [o[0], o[1], o[2]];", "[3,2,1]", "sort uses the comparator on an array-like");
+check("const o = { 0: 1, 1: 2, 2: 3, length: 3 }; const r = Array.prototype.fill.call(o, 0, 1); return [r === o, o[0], o[1], o[2]];", "[true,1,0,0]", "fill writes through the receiver");
+check("const o = { 0: 1, 1: 2, 2: 3, 3: 4, 4: 5, length: 5 }; Array.prototype.copyWithin.call(o, 0, 3); return [o[0], o[1], o[2], o[3], o[4]];", "[4,5,3,4,5]", "copyWithin copies elements over an array-like");
+check("return [[1, 2, 3, 4, 5].copyWithin(0, 3), [1, 2, 3, 4, 5].copyWithin(1, 0, 2)];", "[[4,5,3,4,5],[1,1,2,4,5]]", "copyWithin handles overlap on an array");
+
+// Strings are array-likes too.
+check("return [Array.prototype.slice.call(\"abc\", 1), Array.prototype.join.call(\"abc\", \"-\"), Array.prototype.map.call(\"abc\", c => c + c)];", "[[\"b\",\"c\"],\"a-b-c\",[\"aa\",\"bb\",\"cc\"]]", "string receivers work through the array methods");
+check("return [Array.prototype.at.call(\"abc\", -1), Array.prototype.indexOf.call(\"abc\", \"b\")];", "[\"c\",1]", "at and indexOf read a string receiver");
+
+// Holes are skipped by the iteration methods and visited by find.
+check("const o = { 0: \"a\", 2: \"c\", length: 3 }; let seen = 0; Array.prototype.forEach.call(o, () => { seen = seen + 1; }); return [seen, Array.prototype.map.call(o, x => x), Array.prototype.filter.call(o, x => true)];", "[2,[\"a\",null,\"c\"],[\"a\",\"c\"]]", "forEach, map and filter skip holes");
+check("const o = { 0: \"a\", 2: \"c\", length: 3 }; return [Array.prototype.find.call(o, x => x === undefined), Array.prototype.findIndex.call(o, x => x === undefined)];", "[null,1]", "find visits holes as undefined");
+
+// flat, flatMap, keys, values and entries.
+check("return Array.prototype.flat.call({ 0: [1, [2]], 1: 3, length: 2 });", "[1,[2],3]", "flat borrows onto an array-like");
+check("return Array.prototype.flatMap.call({ 0: 1, 1: 2, length: 2 }, x => [x, x * 10]);", "[1,10,2,20]", "flatMap borrows onto an array-like");
+check("const o = { 0: \"a\", 1: \"b\", length: 2 }; return [Array.prototype.keys.call(o), Array.prototype.values.call(o), Array.prototype.entries.call(o)];", "[[0,1],[\"a\",\"b\"],[[0,\"a\"],[1,\"b\"]]]", "keys, values and entries borrow onto an array-like");
+
+// Array.from reads an array-like, and the callbacks receive the receiver as their third argument.
+check("return Array.from({ 0: \"a\", 1: \"b\", length: 2 });", "[\"a\",\"b\"]", "Array.from reads an array-like");
+check("return Array.from({ 0: 1, 1: 2, length: 2 }, x => x * 2);", "[2,4]", "Array.from maps an array-like");
+check("const o = { 0: 1, 1: 2, length: 2 }; return Array.prototype.map.call(o, function (x) { return x + this.k; }, { k: 10 });", "[11,12]", "map passes thisArg through");
+check("const o = { 0: 1, 1: 2, length: 2 }; return Array.prototype.map.call(o, (x, i, a) => a === o);", "[true,true]", "callbacks receive the receiver as the third argument");
+
+// Refusals.
+fails("Array.prototype.map.call(null, x => x);", "TypeError", "map on null");
+fails("Array.prototype.join.call(undefined);", "TypeError", "join on undefined");
+fails("Array.prototype.reduce.call({ length: 0 }, (a, b) => a + b);", "TypeError", "reduce on an empty array-like with no initial value");
+fails("Array.prototype.push.call(\"abc\", \"d\");", "TypeError", "push cannot write a string receiver");
+fails("Array.prototype.pop.call(\"abc\");", "TypeError", "pop cannot delete from a string receiver");
+println("array prototype ok");

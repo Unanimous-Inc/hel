@@ -4,7 +4,7 @@
 import {
   HObj, Heap, JsThrow, new_object, new_array, make_error, is_callable, is_nullish, is_num, is_str,
   is_bool, truthy, to_number, to_string, js_typeof, strict_eq, same_value, same_value_zero, loose_eq, to_int32,
-  to_uint32, trim_space,
+  to_uint32, to_length, trim_space,
 } from "./value.tdm";
 
 export fn is_index_key(key: string): boolean {
@@ -42,19 +42,6 @@ fn fail(rt: any, kind: string, message: string): any {
 
 // ---- method name tables ---------------------------------------------------------------------
 
-export fn array_method(key: string): string {
-  if (key == "push" || key == "pop" || key == "shift" || key == "unshift" || key == "slice"
-    || key == "splice" || key == "concat" || key == "join" || key == "reverse" || key == "indexOf"
-    || key == "lastIndexOf" || key == "includes" || key == "map" || key == "filter" || key == "forEach"
-    || key == "reduce" || key == "reduceRight" || key == "some" || key == "every" || key == "find"
-    || key == "findIndex" || key == "findLast" || key == "findLastIndex" || key == "sort"
-    || key == "fill" || key == "flat" || key == "flatMap" || key == "at" || key == "toString"
-    || key == "keys" || key == "values" || key == "entries" || key == "copyWithin") {
-    return "Array.prototype." + key;
-  }
-  return "";
-}
-
 export fn string_method(key: string): string {
   if (key == "charAt" || key == "charCodeAt" || key == "codePointAt" || key == "at" || key == "slice"
     || key == "substring" || key == "substr" || key == "indexOf" || key == "lastIndexOf"
@@ -78,6 +65,23 @@ export fn number_method(key: string): string {
 }
 
 // ---- globals --------------------------------------------------------------------------------
+
+fn install_array_methods(rt: any, proto: HObj): void {
+  const names: string[] = ["push", "pop", "shift", "unshift", "slice", "splice", "concat", "join",
+    "toString", "reverse", "indexOf", "lastIndexOf", "includes", "map", "filter", "forEach",
+    "reduce", "reduceRight", "some", "every", "find", "findIndex", "findLast", "findLastIndex",
+    "sort", "fill", "flat", "flatMap", "at", "keys", "values", "entries", "copyWithin"];
+  let i = 0;
+  while (i < names.length) {
+    def(rt, proto, names[i], "Array.prototype." + names[i]);
+    i = i + 1;
+  }
+}
+
+export fn array_proto(rt: any): HObj {
+  const array = rt.globals.props.get("Array") as HObj;
+  return array.props.get("prototype") as HObj;
+}
 
 export fn install_globals(rt: any): void {
   const g = rt.globals as HObj;
@@ -170,8 +174,9 @@ export fn install_globals(rt: any): void {
   def(rt, array, "isArray", "Array.isArray");
   def(rt, array, "from", "Array.from");
   def(rt, array, "of", "Array.of");
-  const arrayProto = new_object(rt.heap);
+  const arrayProto = new_array(rt.heap);
   arrayProto.props.set("constructor", array);
+  install_array_methods(rt, arrayProto);
   array.props.set("prototype", arrayProto);
   g.props.set("Array", array);
   globalObj.props.set("Array", array);
@@ -614,15 +619,144 @@ export fn parse_float(text: string): number {
 
 // ---- array helpers --------------------------------------------------------------------------
 
-fn as_array(rt: any, v: any, method: string): HObj {
+// An array method's receiver is any array-like: a real array, an object with a `length` and indexed
+// properties, or a string. These helpers are the one place that reads and writes such a receiver.
+fn receiver(rt: any, v: any, method: string): any {
+  if (is_nullish(v)) {
+    fail(rt, "TypeError", "Array.prototype." + method + " called on null or undefined");
+  }
+  return v;
+}
+
+fn obj_get(o: HObj, key: string): any {
+  let p: any = o;
+  while (p is HObj) {
+    const po = p as HObj;
+    if (po.props.has(key)) {
+      return po.props.get(key);
+    }
+    p = po.proto;
+  }
+  return undefined;
+}
+
+fn obj_has(o: HObj, key: string): boolean {
+  let p: any = o;
+  while (p is HObj) {
+    const po = p as HObj;
+    if (po.props.has(key)) {
+      return true;
+    }
+    p = po.proto;
+  }
+  return false;
+}
+
+fn length_of(rt: any, v: any): number {
+  if (v is HObj) {
+    const o = v as HObj;
+    if (o.brand == "array" || o.brand == "iter") {
+      return o.items.length;
+    }
+    if (o.brand == "function" || o.brand == "native") {
+      return 0;
+    }
+    return to_length(rt.heap, obj_get(o, "length"));
+  }
+  if (is_str(v)) {
+    const s = v;
+    return s.length;
+  }
+  return 0;
+}
+
+fn get_el(rt: any, v: any, i: number): any {
+  if (v is HObj) {
+    const o = v as HObj;
+    if (o.brand == "array" || o.brand == "iter") {
+      if (i >= 0 && i < o.items.length) {
+        return o.items[i];
+      }
+      return undefined;
+    }
+    return obj_get(o, String(i));
+  }
+  if (is_str(v)) {
+    const s = v;
+    if (i >= 0 && i < s.length) {
+      return s[i];
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
+fn set_el(rt: any, v: any, i: number, value: any): void {
   if (!(v is HObj)) {
-    fail(rt, "TypeError", "Array.prototype." + method + " called on a non-array value");
+    fail(rt, "TypeError", "Cannot set property '" + String(i) + "' on " + js_typeof(v));
   }
   const o = v as HObj;
-  if (o.brand != "array") {
-    fail(rt, "TypeError", "Array.prototype." + method + " called on a non-array value");
+  if (o.brand == "array") {
+    while (o.items.length <= i) {
+      o.items.push(undefined);
+    }
+    o.items[i] = value;
+    return;
   }
-  return o;
+  o.props.set(String(i), value);
+}
+
+fn set_length(rt: any, v: any, n: number): void {
+  if (!(v is HObj)) {
+    fail(rt, "TypeError", "Cannot set property 'length' on " + js_typeof(v));
+  }
+  const o = v as HObj;
+  if (o.brand == "array") {
+    if (n < o.items.length) {
+      const trimmed: any[] = [];
+      let j = 0;
+      while (j < n) {
+        trimmed.push(o.items[j]);
+        j = j + 1;
+      }
+      o.items = trimmed;
+    } else {
+      while (o.items.length < n) {
+        o.items.push(undefined);
+      }
+    }
+    return;
+  }
+  o.props.set("length", n);
+}
+
+fn has_el(rt: any, v: any, i: number): boolean {
+  if (v is HObj) {
+    const o = v as HObj;
+    if (o.brand == "array" || o.brand == "iter") {
+      return i >= 0 && i < o.items.length;
+    }
+    return obj_has(o, String(i));
+  }
+  if (is_str(v)) {
+    const s = v;
+    return i >= 0 && i < s.length;
+  }
+  return false;
+}
+
+fn delete_el(rt: any, v: any, i: number): void {
+  if (!(v is HObj)) {
+    fail(rt, "TypeError", "Cannot delete property '" + String(i) + "' on " + js_typeof(v));
+  }
+  const o = v as HObj;
+  if (o.brand == "array") {
+    if (i >= 0 && i < o.items.length) {
+      o.items[i] = undefined;
+    }
+    return;
+  }
+  o.props.delete(String(i));
 }
 
 fn norm_index(n: number, len: number): number {
@@ -649,9 +783,8 @@ fn arg(args: any[], i: number): any {
   return undefined;
 }
 
-fn sort_with(rt: any, arr: HObj, cmp: any): void {
+fn sort_with(rt: any, items: any[], cmp: any): void {
   // A stable insertion sort over the elements, comparing through the program's own comparator.
-  const items = arr.items;
   let i = 1;
   while (i < items.length) {
     const value = items[i];
@@ -671,7 +804,7 @@ fn sort_with(rt: any, arr: HObj, cmp: any): void {
           order = 1;
         }
       }
-      if (order <= 0) {
+      if (!(order > 0)) {
         break;
       }
       items[j + 1] = other;
@@ -682,11 +815,12 @@ fn sort_with(rt: any, arr: HObj, cmp: any): void {
   }
 }
 
-fn flat_into(rt: any, arr: HObj, depth: number): HObj {
+fn flat_into(rt: any, recv: any, depth: number): HObj {
   const out = new_array(rt.heap);
+  const len = length_of(rt, recv);
   let i = 0;
-  while (i < arr.items.length) {
-    const el = arr.items[i];
+  while (i < len) {
+    const el = get_el(rt, recv, i);
     if (depth > 0 && el is HObj && (el as HObj).brand == "array") {
       const inner = flat_into(rt, el as HObj, depth - 1);
       let j = 0;
@@ -952,6 +1086,13 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
           out.items.push(o.items[i]);
           i = i + 1;
         }
+      } else {
+        const len = length_of(rt, src);
+        let i = 0;
+        while (i < len) {
+          out.items.push(get_el(rt, src, i));
+          i = i + 1;
+        }
       }
     } else if (is_str(src)) {
       const s = src;
@@ -1070,11 +1211,18 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
   if (name == "Object.getPrototypeOf") {
     const src = arg(args, 0);
     if (src is HObj) {
-      const p = (src as HObj).proto;
-      if (p == null) {
-        return null;
+      const o = src as HObj;
+      if (o.proto != null) {
+        return o.proto;
       }
-      return p;
+      if (o.brand == "array") {
+        const ap = array_proto(rt);
+        if (o.id == ap.id) {
+          return null;
+        }
+        return ap;
+      }
+      return null;
     }
     return null;
   }
@@ -1192,72 +1340,91 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
 
   // ---- Array.prototype ----
   if (name == "Array.prototype.push") {
-    const arr = as_array(rt, thisVal, "push");
+    const recv = receiver(rt, thisVal, "push");
+    let len = length_of(rt, recv);
     let i = 0;
     while (i < args.length) {
-      arr.items.push(args[i]);
+      set_el(rt, recv, len, args[i]);
+      len = len + 1;
       i = i + 1;
     }
-    return arr.items.length;
+    set_length(rt, recv, len);
+    return len;
   }
   if (name == "Array.prototype.pop") {
-    const arr = as_array(rt, thisVal, "pop");
-    if (arr.items.length == 0) {
+    const recv = receiver(rt, thisVal, "pop");
+    const len = length_of(rt, recv);
+    if (len == 0) {
+      set_length(rt, recv, 0);
       return undefined;
     }
-    return arr.items.pop();
+    const value = get_el(rt, recv, len - 1);
+    delete_el(rt, recv, len - 1);
+    set_length(rt, recv, len - 1);
+    return value;
   }
   if (name == "Array.prototype.shift") {
-    const arr = as_array(rt, thisVal, "shift");
-    if (arr.items.length == 0) {
+    const recv = receiver(rt, thisVal, "shift");
+    const len = length_of(rt, recv);
+    if (len == 0) {
+      set_length(rt, recv, 0);
       return undefined;
     }
-    const first = arr.items[0];
-    const out: any[] = [];
+    const first = get_el(rt, recv, 0);
     let i = 1;
-    while (i < arr.items.length) {
-      out.push(arr.items[i]);
+    while (i < len) {
+      set_el(rt, recv, i - 1, get_el(rt, recv, i));
       i = i + 1;
     }
-    arr.items = out;
+    delete_el(rt, recv, len - 1);
+    set_length(rt, recv, len - 1);
     return first;
   }
   if (name == "Array.prototype.unshift") {
-    const arr = as_array(rt, thisVal, "unshift");
-    const out: any[] = [];
-    let i = 0;
-    while (i < args.length) {
-      out.push(args[i]);
-      i = i + 1;
+    const recv = receiver(rt, thisVal, "unshift");
+    const len = length_of(rt, recv);
+    const count = args.length;
+    let i = len - 1;
+    while (i >= 0) {
+      set_el(rt, recv, i + count, get_el(rt, recv, i));
+      i = i - 1;
     }
     i = 0;
-    while (i < arr.items.length) {
-      out.push(arr.items[i]);
+    while (i < count) {
+      set_el(rt, recv, i, args[i]);
       i = i + 1;
     }
-    arr.items = out;
-    return arr.items.length;
+    set_length(rt, recv, len + count);
+    return len + count;
   }
   if (name == "Array.prototype.slice") {
-    const arr = as_array(rt, thisVal, "slice");
-    const len = arr.items.length;
+    const recv = receiver(rt, thisVal, "slice");
+    const len = length_of(rt, recv);
     const start = args.length > 0 ? norm_index(to_number(rt.heap, args[0]), len) : 0;
     const end = args.length > 1 && args[1] !== undefined ? norm_index(to_number(rt.heap, args[1]), len) : len;
     const out = new_array(rt.heap);
     let i = start;
     while (i < end) {
-      out.items.push(arr.items[i]);
+      if (has_el(rt, recv, i)) {
+        out.items.push(get_el(rt, recv, i));
+      } else {
+        out.items.push(undefined);
+      }
       i = i + 1;
     }
     return out;
   }
   if (name == "Array.prototype.splice") {
-    const arr = as_array(rt, thisVal, "splice");
-    const len = arr.items.length;
+    const recv = receiver(rt, thisVal, "splice");
+    const len = length_of(rt, recv);
     const start = args.length > 0 ? norm_index(to_number(rt.heap, args[0]), len) : 0;
     let count = len - start;
     if (args.length > 1) {
       count = to_number(rt.heap, args[1]);
+      if (count != count) {
+        count = 0;
+      }
+      count = count < 0 ? Math.ceil(count) : Math.floor(count);
       if (count < 0) {
         count = 0;
       }
@@ -1268,37 +1435,45 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
     const removed = new_array(rt.heap);
     let i = 0;
     while (i < count) {
-      removed.items.push(arr.items[start + i]);
+      removed.items.push(get_el(rt, recv, start + i));
       i = i + 1;
     }
-    const out: any[] = [];
-    i = 0;
-    while (i < start) {
-      out.push(arr.items[i]);
-      i = i + 1;
-    }
-    i = 2;
-    while (i < args.length) {
-      out.push(args[i]);
-      i = i + 1;
-    }
+    const tail: any[] = [];
     i = start + count;
     while (i < len) {
-      out.push(arr.items[i]);
+      tail.push(get_el(rt, recv, i));
       i = i + 1;
     }
-    arr.items = out;
+    let idx = start;
+    i = 2;
+    while (i < args.length) {
+      set_el(rt, recv, idx, args[i]);
+      idx = idx + 1;
+      i = i + 1;
+    }
+    i = 0;
+    while (i < tail.length) {
+      set_el(rt, recv, idx, tail[i]);
+      idx = idx + 1;
+      i = i + 1;
+    }
+    set_length(rt, recv, idx);
     return removed;
   }
   if (name == "Array.prototype.concat") {
-    const arr = as_array(rt, thisVal, "concat");
+    const recv = receiver(rt, thisVal, "concat");
     const out = new_array(rt.heap);
-    let i = 0;
-    while (i < arr.items.length) {
-      out.items.push(arr.items[i]);
-      i = i + 1;
+    if (recv is HObj && (recv as HObj).brand == "array") {
+      const arr = recv as HObj;
+      let i = 0;
+      while (i < arr.items.length) {
+        out.items.push(arr.items[i]);
+        i = i + 1;
+      }
+    } else {
+      out.items.push(recv);
     }
-    i = 0;
+    let i = 0;
     while (i < args.length) {
       const el = args[i];
       if (el is HObj && (el as HObj).brand == "array") {
@@ -1316,15 +1491,16 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
     return out;
   }
   if (name == "Array.prototype.join") {
-    const arr = as_array(rt, thisVal, "join");
+    const recv = receiver(rt, thisVal, "join");
     const sep = args.length > 0 && args[0] !== undefined ? to_string(rt.heap, args[0]) : ",";
+    const len = length_of(rt, recv);
     let out = "";
     let i = 0;
-    while (i < arr.items.length) {
+    while (i < len) {
       if (i > 0) {
         out = out + sep;
       }
-      const el = arr.items[i];
+      const el = get_el(rt, recv, i);
       if (!is_nullish(el)) {
         out = out + to_string(rt.heap, el);
       }
@@ -1333,14 +1509,21 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
     return out;
   }
   if (name == "Array.prototype.toString") {
-    const arr = as_array(rt, thisVal, "toString");
+    const recv = receiver(rt, thisVal, "toString");
+    if (recv is HObj && (recv as HObj).brand != "array") {
+      const joinFn = obj_get(recv as HObj, "join");
+      if (is_callable(joinFn)) {
+        return rt.invoke(rt, joinFn, recv, []);
+      }
+    }
+    const len = length_of(rt, recv);
     let out = "";
     let i = 0;
-    while (i < arr.items.length) {
+    while (i < len) {
       if (i > 0) {
         out = out + ",";
       }
-      const el = arr.items[i];
+      const el = get_el(rt, recv, i);
       if (!is_nullish(el)) {
         out = out + to_string(rt.heap, el);
       }
@@ -1349,37 +1532,70 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
     return out;
   }
   if (name == "Array.prototype.reverse") {
-    const arr = as_array(rt, thisVal, "reverse");
-    const out: any[] = [];
-    let i = arr.items.length - 1;
-    while (i >= 0) {
-      out.push(arr.items[i]);
-      i = i - 1;
+    const recv = receiver(rt, thisVal, "reverse");
+    const len = length_of(rt, recv);
+    let i = 0;
+    while (i < Math.floor(len / 2)) {
+      const j = len - 1 - i;
+      const a = get_el(rt, recv, i);
+      const b = get_el(rt, recv, j);
+      set_el(rt, recv, i, b);
+      set_el(rt, recv, j, a);
+      i = i + 1;
     }
-    arr.items = out;
-    return arr;
+    return recv;
   }
   if (name == "Array.prototype.indexOf" || name == "Array.prototype.lastIndexOf"
     || name == "Array.prototype.includes") {
-    const arr = as_array(rt, thisVal, "indexOf");
+    const recv = receiver(rt, thisVal, "indexOf");
+    const len = length_of(rt, recv);
     const needle = arg(args, 0);
     if (name == "Array.prototype.lastIndexOf") {
-      let i = arr.items.length - 1;
+      let from = len - 1;
+      if (args.length > 1) {
+        from = to_number(rt.heap, args[1]);
+        if (from != from) {
+          from = 0;
+        }
+        from = from < 0 ? Math.ceil(from) : Math.floor(from);
+        if (from >= 0) {
+          if (from > len - 1) {
+            from = len - 1;
+          }
+        } else {
+          from = len + from;
+        }
+      }
+      let i = from;
       while (i >= 0) {
-        if (strict_eq(arr.items[i], needle)) {
+        if (has_el(rt, recv, i) && strict_eq(get_el(rt, recv, i), needle)) {
           return i;
         }
         i = i - 1;
       }
       return -1;
     }
-    let i = 0;
-    while (i < arr.items.length) {
+    let from = 0;
+    if (args.length > 1) {
+      from = to_number(rt.heap, args[1]);
+      if (from != from) {
+        from = 0;
+      }
+      from = from < 0 ? Math.ceil(from) : Math.floor(from);
+      if (from < 0) {
+        from = len + from;
+        if (from < 0) {
+          from = 0;
+        }
+      }
+    }
+    let i = from;
+    while (i < len) {
       if (name == "Array.prototype.includes") {
-        if (same_value_zero(arr.items[i], needle)) {
+        if (same_value_zero(get_el(rt, recv, i), needle)) {
           return true;
         }
-      } else if (strict_eq(arr.items[i], needle)) {
+      } else if (has_el(rt, recv, i) && strict_eq(get_el(rt, recv, i), needle)) {
         return i;
       }
       i = i + 1;
@@ -1390,59 +1606,81 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
     return -1;
   }
   if (name == "Array.prototype.at") {
-    const arr = as_array(rt, thisVal, "at");
-    const len = arr.items.length;
-    const i = norm_index(to_number(rt.heap, arg(args, 0)), len);
-    if (i >= len) {
+    const recv = receiver(rt, thisVal, "at");
+    const len = length_of(rt, recv);
+    let i = to_number(rt.heap, arg(args, 0));
+    if (i != i) {
+      i = 0;
+    }
+    i = i < 0 ? Math.ceil(i) : Math.floor(i);
+    if (i < 0) {
+      i = len + i;
+    }
+    if (i < 0 || i >= len) {
       return undefined;
     }
-    return arr.items[i];
+    return get_el(rt, recv, i);
   }
   if (name == "Array.prototype.map") {
-    const arr = as_array(rt, thisVal, "map");
+    const recv = receiver(rt, thisVal, "map");
     const cb = arg(args, 0);
+    const len = length_of(rt, recv);
     const out = new_array(rt.heap);
     let i = 0;
-    while (i < arr.items.length) {
-      out.items.push(rt.invoke(rt, cb, arg(args, 1), [arr.items[i], i, arr]));
+    while (i < len) {
+      if (has_el(rt, recv, i)) {
+        out.items.push(rt.invoke(rt, cb, arg(args, 1), [get_el(rt, recv, i), i, recv]));
+      } else {
+        out.items.push(undefined);
+      }
       i = i + 1;
     }
     return out;
   }
   if (name == "Array.prototype.filter") {
-    const arr = as_array(rt, thisVal, "filter");
+    const recv = receiver(rt, thisVal, "filter");
     const cb = arg(args, 0);
+    const len = length_of(rt, recv);
     const out = new_array(rt.heap);
     let i = 0;
-    while (i < arr.items.length) {
-      if (truthy(rt.invoke(rt, cb, arg(args, 1), [arr.items[i], i, arr]))) {
-        out.items.push(arr.items[i]);
+    while (i < len) {
+      if (has_el(rt, recv, i)) {
+        const el = get_el(rt, recv, i);
+        if (truthy(rt.invoke(rt, cb, arg(args, 1), [el, i, recv]))) {
+          out.items.push(el);
+        }
       }
       i = i + 1;
     }
     return out;
   }
   if (name == "Array.prototype.forEach") {
-    const arr = as_array(rt, thisVal, "forEach");
+    const recv = receiver(rt, thisVal, "forEach");
     const cb = arg(args, 0);
+    const len = length_of(rt, recv);
     let i = 0;
-    while (i < arr.items.length) {
-      rt.invoke(rt, cb, arg(args, 1), [arr.items[i], i, arr]);
+    while (i < len) {
+      if (has_el(rt, recv, i)) {
+        rt.invoke(rt, cb, arg(args, 1), [get_el(rt, recv, i), i, recv]);
+      }
       i = i + 1;
     }
     return undefined;
   }
   if (name == "Array.prototype.some" || name == "Array.prototype.every") {
-    const arr = as_array(rt, thisVal, "some");
+    const recv = receiver(rt, thisVal, "some");
     const cb = arg(args, 0);
+    const len = length_of(rt, recv);
     let i = 0;
-    while (i < arr.items.length) {
-      const r = truthy(rt.invoke(rt, cb, arg(args, 1), [arr.items[i], i, arr]));
-      if (name == "Array.prototype.some" && r) {
-        return true;
-      }
-      if (name == "Array.prototype.every" && !r) {
-        return false;
+    while (i < len) {
+      if (has_el(rt, recv, i)) {
+        const r = truthy(rt.invoke(rt, cb, arg(args, 1), [get_el(rt, recv, i), i, recv]));
+        if (name == "Array.prototype.some" && r) {
+          return true;
+        }
+        if (name == "Array.prototype.every" && !r) {
+          return false;
+        }
       }
       i = i + 1;
     }
@@ -1450,14 +1688,16 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
   }
   if (name == "Array.prototype.find" || name == "Array.prototype.findIndex"
     || name == "Array.prototype.findLast" || name == "Array.prototype.findLastIndex") {
-    const arr = as_array(rt, thisVal, "find");
+    const recv = receiver(rt, thisVal, "find");
     const cb = arg(args, 0);
+    const len = length_of(rt, recv);
     const backwards = name == "Array.prototype.findLast" || name == "Array.prototype.findLastIndex";
-    let i = backwards ? arr.items.length - 1 : 0;
-    while (backwards ? i >= 0 : i < arr.items.length) {
-      if (truthy(rt.invoke(rt, cb, arg(args, 1), [arr.items[i], i, arr]))) {
+    let i = backwards ? len - 1 : 0;
+    while (backwards ? i >= 0 : i < len) {
+      const el = get_el(rt, recv, i);
+      if (truthy(rt.invoke(rt, cb, arg(args, 1), [el, i, recv]))) {
         if (name == "Array.prototype.find" || name == "Array.prototype.findLast") {
-          return arr.items[i];
+          return el;
         }
         return i;
       }
@@ -1469,113 +1709,163 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
     return undefined;
   }
   if (name == "Array.prototype.reduce" || name == "Array.prototype.reduceRight") {
-    const arr = as_array(rt, thisVal, "reduce");
+    const recv = receiver(rt, thisVal, "reduce");
     const cb = arg(args, 0);
+    const len = length_of(rt, recv);
     const backwards = name == "Array.prototype.reduceRight";
-    let i = backwards ? arr.items.length - 1 : 0;
+    let i = backwards ? len - 1 : 0;
     let acc: any = undefined;
+    let hasAcc = false;
     if (args.length > 1) {
       acc = args[1];
-    } else {
-      if (arr.items.length == 0) {
-        fail(rt, "TypeError", "Reduce of empty array with no initial value");
+      hasAcc = true;
+    }
+    while (backwards ? i >= 0 : i < len) {
+      if (has_el(rt, recv, i)) {
+        const el = get_el(rt, recv, i);
+        if (!hasAcc) {
+          acc = el;
+          hasAcc = true;
+        } else {
+          acc = rt.invoke(rt, cb, undefined, [acc, el, i, recv]);
+        }
       }
-      acc = arr.items[i];
       i = backwards ? i - 1 : i + 1;
     }
-    while (backwards ? i >= 0 : i < arr.items.length) {
-      acc = rt.invoke(rt, cb, undefined, [acc, arr.items[i], i, arr]);
-      i = backwards ? i - 1 : i + 1;
+    if (!hasAcc) {
+      fail(rt, "TypeError", "Reduce of empty array with no initial value");
     }
     return acc;
   }
   if (name == "Array.prototype.sort") {
-    const arr = as_array(rt, thisVal, "sort");
+    const recv = receiver(rt, thisVal, "sort");
     const cmp = arg(args, 0);
-    if (!is_callable(cmp)) {
-      const items = arr.items;
-      let i = 1;
-      while (i < items.length) {
-        const value = items[i];
-        let j = i - 1;
-        while (j >= 0) {
-          const x = to_string(rt.heap, items[j]);
-          const y = to_string(rt.heap, value);
-          if (x <= y) {
-            break;
-          }
-          items[j + 1] = items[j];
-          j = j - 1;
-        }
-        items[j + 1] = value;
-        i = i + 1;
+    const len = length_of(rt, recv);
+    const values: any[] = [];
+    let i = 0;
+    while (i < len) {
+      if (has_el(rt, recv, i)) {
+        values.push(get_el(rt, recv, i));
       }
-      return arr;
+      i = i + 1;
     }
-    sort_with(rt, arr, cmp);
-    return arr;
+    sort_with(rt, values, cmp);
+    i = 0;
+    while (i < values.length) {
+      set_el(rt, recv, i, values[i]);
+      i = i + 1;
+    }
+    if (recv is HObj && (recv as HObj).brand == "array") {
+      set_length(rt, recv, values.length);
+    } else {
+      let j = values.length;
+      while (j < len) {
+        delete_el(rt, recv, j);
+        j = j + 1;
+      }
+      set_length(rt, recv, values.length);
+    }
+    return recv;
   }
   if (name == "Array.prototype.fill") {
-    const arr = as_array(rt, thisVal, "fill");
+    const recv = receiver(rt, thisVal, "fill");
     const value = arg(args, 0);
-    const len = arr.items.length;
+    const len = length_of(rt, recv);
     const start = args.length > 1 ? norm_index(to_number(rt.heap, args[1]), len) : 0;
     const end = args.length > 2 && args[2] !== undefined ? norm_index(to_number(rt.heap, args[2]), len) : len;
     let i = start;
     while (i < end) {
-      arr.items[i] = value;
+      set_el(rt, recv, i, value);
       i = i + 1;
     }
-    return arr;
+    return recv;
   }
   if (name == "Array.prototype.flat") {
-    const arr = as_array(rt, thisVal, "flat");
+    const recv = receiver(rt, thisVal, "flat");
     let depth = 1;
     if (args.length > 0 && args[0] !== undefined) {
       depth = to_number(rt.heap, args[0]);
+      if (depth != depth) {
+        depth = 0;
+      }
+      depth = depth < 0 ? Math.ceil(depth) : Math.floor(depth);
+      if (depth < 0) {
+        depth = 0;
+      }
     }
-    return flat_into(rt, arr, depth);
+    return flat_into(rt, recv, depth);
   }
   if (name == "Array.prototype.flatMap") {
-    const arr = as_array(rt, thisVal, "flatMap");
+    const recv = receiver(rt, thisVal, "flatMap");
     const cb = arg(args, 0);
+    const len = length_of(rt, recv);
     const out = new_array(rt.heap);
     let i = 0;
-    while (i < arr.items.length) {
-      const r = rt.invoke(rt, cb, arg(args, 1), [arr.items[i], i, arr]);
-      if (r is HObj && (r as HObj).brand == "array") {
-        const inner = r as HObj;
-        let j = 0;
-        while (j < inner.items.length) {
-          out.items.push(inner.items[j]);
-          j = j + 1;
+    while (i < len) {
+      if (has_el(rt, recv, i)) {
+        const r = rt.invoke(rt, cb, arg(args, 1), [get_el(rt, recv, i), i, recv]);
+        if (r is HObj && (r as HObj).brand == "array") {
+          const inner = r as HObj;
+          let j = 0;
+          while (j < inner.items.length) {
+            out.items.push(inner.items[j]);
+            j = j + 1;
+          }
+        } else {
+          out.items.push(r);
         }
-      } else {
-        out.items.push(r);
       }
       i = i + 1;
     }
     return out;
   }
   if (name == "Array.prototype.keys" || name == "Array.prototype.values"
-    || name == "Array.prototype.entries" || name == "Array.prototype.copyWithin") {
-    const arr = as_array(rt, thisVal, "keys");
+    || name == "Array.prototype.entries") {
+    const recv = receiver(rt, thisVal, "keys");
+    const len = length_of(rt, recv);
     const out = new_array(rt.heap);
     let i = 0;
-    while (i < arr.items.length) {
+    while (i < len) {
       if (name == "Array.prototype.keys") {
         out.items.push(i);
       } else if (name == "Array.prototype.values") {
-        out.items.push(arr.items[i]);
-      } else if (name == "Array.prototype.entries") {
+        out.items.push(get_el(rt, recv, i));
+      } else {
         const pair = new_array(rt.heap);
         pair.items.push(i);
-        pair.items.push(arr.items[i]);
+        pair.items.push(get_el(rt, recv, i));
         out.items.push(pair);
       }
       i = i + 1;
     }
     return out;
+  }
+  if (name == "Array.prototype.copyWithin") {
+    const recv = receiver(rt, thisVal, "copyWithin");
+    const len = length_of(rt, recv);
+    const to = args.length > 0 ? norm_index(to_number(rt.heap, args[0]), len) : 0;
+    const from = args.length > 1 ? norm_index(to_number(rt.heap, args[1]), len) : 0;
+    const end = args.length > 2 && args[2] !== undefined ? norm_index(to_number(rt.heap, args[2]), len) : len;
+    let count = end - from;
+    if (count > len - to) {
+      count = len - to;
+    }
+    if (count > 0) {
+      if (from < to && to < from + count) {
+        let i = count - 1;
+        while (i >= 0) {
+          set_el(rt, recv, to + i, get_el(rt, recv, from + i));
+          i = i - 1;
+        }
+      } else {
+        let i = 0;
+        while (i < count) {
+          set_el(rt, recv, to + i, get_el(rt, recv, from + i));
+          i = i + 1;
+        }
+      }
+    }
+    return recv;
   }
 
   // ---- String.prototype ----

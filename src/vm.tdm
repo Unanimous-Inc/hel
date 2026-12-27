@@ -12,7 +12,7 @@ import {
 import { Prog, Fn } from "./compile.tdm";
 import * as op from "./opcodes.tdm";
 import {
-  call_native, install_globals, array_method, string_method, number_method, is_index_key, json_stringify,
+  call_native, install_globals, array_proto, string_method, number_method, is_index_key, json_stringify,
 } from "./builtins.tdm";
 
 export class Completion {
@@ -153,11 +153,10 @@ export fn get_prop(rt: Rt, obj: any, key: string): any {
       if (o.props.has(key)) {
         return o.props.get(key);
       }
-      const m = array_method(key);
-      if (m != "") {
-        return native_ref(rt, m, obj);
-      }
       let p: any = o.proto;
+      if (p == null) {
+        p = array_proto(rt);
+      }
       while (p is HObj) {
         const po = p as HObj;
         if (po.props.has(key)) {
@@ -1136,7 +1135,13 @@ fn in_object(rt: Rt, key: any, obj: any): boolean {
         return true;
       }
     }
-    let p: any = o;
+    if (o.props.has(k)) {
+      return true;
+    }
+    let p: any = o.proto;
+    if (p == null && o.brand == "array") {
+      p = array_proto(rt);
+    }
     while (p is HObj) {
       const po = p as HObj;
       if (po.props.has(k)) {
@@ -1241,6 +1246,10 @@ export fn invoke_sync(rt: Rt, callee: any, thisVal: any, args: any[]): any {
   call_value(rt, callee, thisVal, args);
   if (rt.pending != null) {
     throw new JsThrow(make_error(rt.heap, "TypeError", "a host call that suspends cannot run inside a built-in callback here"));
+  }
+  if (rt.frames.length == base) {
+    rt.baseLevel = savedBase;
+    return rt.native_value;
   }
   const status = run(rt);
   rt.baseLevel = savedBase;
