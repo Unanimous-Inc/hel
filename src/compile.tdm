@@ -972,6 +972,10 @@ class Compiler {
           this.emit(OP_DELETE_PROP, null, null, node.line);
           return;
         }
+        if (node.a.k == "ident") {
+          this.emit(OP_DELETE_NAME, node.a.s, null, node.line);
+          return;
+        }
         this.expression(node.a);
         this.emit(OP_DELETE, null, null, node.line);
         return;
