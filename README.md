@@ -224,21 +224,21 @@ The table below is `script/test262-table.sh` run against the tree at its 24 Dec 
 per run with a 180 s cap, each judged by its own frontmatter (negative tests must fail in the phase
 and with the error type they name). Areas below are the top two path segments; the per-directory
 rows, with failure reasons, come from `bin/hel test262 test262/cases/<dir>`. The Array row was
-re-measured on 27 Dec on the current tree at 1-minute load 4–14 (printed before and after each run):
+re-measured on 27 Dec on the current tree at 1-minute load 4–22 (printed before and after each run):
 pop 10/19, join 11/16, reverse 7/12, concat 1/14, isArray 20/23, forEach 81/176, filter 102/213,
-reduce 103/247, map 91/182 measured plus 6 files that hit the 180 s cap counted as failures, and
-slice 2/44 measured plus 2 files that hit the cap counted as failures. The other rows are the 24 Dec
-baseline.
+reduce 103/247, map 105/188 and slice 4/46 (both now complete inside the cap; before the array
+length guards map was 91/182 measured plus 6 files that hit the cap and slice 2/44 plus 2). The
+other rows are the 24 Dec baseline.
 
 | area | pass | total | share |
 |---|---:|---:|---:|
-| built-ins/Array | 428 | 954 | 44.9% |
+| built-ins/Array | 444 | 954 | 46.5% |
 | built-ins/Math | 63 | 75 | 84.0% |
 | built-ins/Object | 43 | 103 | 41.7% |
 | built-ins/String | 136 | 401 | 33.9% |
 | language/expressions | 250 | 316 | 79.1% |
 | language/statements | 195 | 321 | 60.7% |
-| **total** | **1115** | **2170** | **51.4%** |
+| **total** | **1131** | **2170** | **52.1%** |
 
 Two of the 62 selected directories are not in that total: `built-ins/Array/prototype/indexOf` and
 `built-ins/Array/prototype/push` each hit the 180 s cap without printing a total. The per-area table
@@ -254,9 +254,16 @@ them; `Array.prototype` has no `Object.prototype` above it; `Symbol.isConcatSpre
 `Symbol.species` are not supported; `keys`, `values` and `entries` answer arrays rather than
 iterators; and a hole reads as `undefined` rather than being preserved. The fractional-index crash
 that used to abort the slice directory is fixed: `norm_index` truncates toward zero before clamping,
-so `[1,2,3].slice(0.5, 2.5)` answers instead of aborting. The capped files are all the same gap:
-`map`, `slice` and `indexOf` iterate a `length` of `Infinity` or up to 2^32 instead of throwing
-`RangeError`, and setting an array's `length` to 4294967295 fills every slot (push's `A3` test).
+so `[1,2,3].slice(0.5, 2.5)` answers instead of aborting. An array's own `length` is a uint32:
+setting it to a negative number, a fraction, `NaN` or anything above 2^32 - 1 throws `RangeError`
+("Invalid array length"), and `new Array(n)` refuses the same values. An array-like's `length` is
+clamped to 2^53 - 1, and the methods that size their result array up front — `map`, `slice`,
+`splice` and `Array.from` — throw `RangeError` above 2^32 - 1 before allocating or calling back.
+Keys from 2^32 - 1 up are plain properties, not array indices. What still caps `push` and `indexOf`
+is the dense representation: arrays store every slot, so `x.length = 4294967295` and
+`a[4294967294] = 2` fill four billion slots instead of leaving holes; `map`'s
+`15.4.4.19-8-c-ii-1` runs past the runner's step budget on a million-element array, and `slice`'s
+`create-non-array-invalid-len` needs accessor properties (`Object.defineProperty` with a getter).
 
 ## Language
 
