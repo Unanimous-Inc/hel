@@ -987,6 +987,10 @@ fn run_frame(rt: Rt, f: Frame): number {
       f.stack.push(delete_prop(rt, obj, key));
       return 0;
     }
+    if (opcode == op.OP_DELETE_NAME) {
+      f.stack.push(!env_has(f.env, ins.a));
+      return 0;
+    }
     if (opcode == op.OP_LOAD_THIS) {
       f.stack.push(f.thisVal);
       return 0;
