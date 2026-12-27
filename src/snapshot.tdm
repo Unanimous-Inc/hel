@@ -263,6 +263,9 @@ export fn restore(rt: Rt, bytes: any[]): void {
     rt.frames.push(f);
     i = i + 1;
   }
+  if (rt.frames.length > 0) {
+    rt.globals = rt.frames[0].env;
+  }
   const pending = root[4];
   if (pending == null) {
     rt.pending = null;

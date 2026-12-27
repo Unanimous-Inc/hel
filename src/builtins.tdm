@@ -42,19 +42,6 @@ fn fail(rt: any, kind: string, message: string): any {
 
 // ---- method name tables ---------------------------------------------------------------------
 
-export fn array_method(key: string): string {
-  if (key == "push" || key == "pop" || key == "shift" || key == "unshift" || key == "slice"
-    || key == "splice" || key == "concat" || key == "join" || key == "reverse" || key == "indexOf"
-    || key == "lastIndexOf" || key == "includes" || key == "map" || key == "filter" || key == "forEach"
-    || key == "reduce" || key == "reduceRight" || key == "some" || key == "every" || key == "find"
-    || key == "findIndex" || key == "findLast" || key == "findLastIndex" || key == "sort"
-    || key == "fill" || key == "flat" || key == "flatMap" || key == "at" || key == "toString"
-    || key == "keys" || key == "values" || key == "entries" || key == "copyWithin") {
-    return "Array.prototype." + key;
-  }
-  return "";
-}
-
 export fn string_method(key: string): string {
   if (key == "charAt" || key == "charCodeAt" || key == "codePointAt" || key == "at" || key == "slice"
     || key == "substring" || key == "substr" || key == "indexOf" || key == "lastIndexOf"
@@ -1088,11 +1075,18 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
   if (name == "Object.getPrototypeOf") {
     const src = arg(args, 0);
     if (src is HObj) {
-      const p = (src as HObj).proto;
-      if (p == null) {
-        return null;
+      const o = src as HObj;
+      if (o.proto != null) {
+        return o.proto;
       }
-      return p;
+      if (o.brand == "array") {
+        const ap = array_proto(rt);
+        if (o.id == ap.id) {
+          return null;
+        }
+        return ap;
+      }
+      return null;
     }
     return null;
   }
