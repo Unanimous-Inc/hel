@@ -79,6 +79,23 @@ export fn number_method(key: string): string {
 
 // ---- globals --------------------------------------------------------------------------------
 
+fn install_array_methods(rt: any, proto: HObj): void {
+  const names: string[] = ["push", "pop", "shift", "unshift", "slice", "splice", "concat", "join",
+    "toString", "reverse", "indexOf", "lastIndexOf", "includes", "map", "filter", "forEach",
+    "reduce", "reduceRight", "some", "every", "find", "findIndex", "findLast", "findLastIndex",
+    "sort", "fill", "flat", "flatMap", "at", "keys", "values", "entries", "copyWithin"];
+  let i = 0;
+  while (i < names.length) {
+    def(rt, proto, names[i], "Array.prototype." + names[i]);
+    i = i + 1;
+  }
+}
+
+export fn array_proto(rt: any): HObj {
+  const array = rt.globals.props.get("Array") as HObj;
+  return array.props.get("prototype") as HObj;
+}
+
 export fn install_globals(rt: any): void {
   const g = rt.globals as HObj;
   const globalObj = new_object(rt.heap);
@@ -170,8 +187,9 @@ export fn install_globals(rt: any): void {
   def(rt, array, "isArray", "Array.isArray");
   def(rt, array, "from", "Array.from");
   def(rt, array, "of", "Array.of");
-  const arrayProto = new_object(rt.heap);
+  const arrayProto = new_array(rt.heap);
   arrayProto.props.set("constructor", array);
+  install_array_methods(rt, arrayProto);
   array.props.set("prototype", arrayProto);
   g.props.set("Array", array);
   globalObj.props.set("Array", array);
