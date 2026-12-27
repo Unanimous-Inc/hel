@@ -47,4 +47,12 @@ check("function g() { throw 3; } function f() { return g(); } try { f(); } catch
 check("function f() { try { throw 1; } finally { log = log + \"f\"; } } let log = \"\"; try { f(); } catch (e) { return [e, log]; }", "[1,\"f\"]", "a callee's finally runs before the caller's catch");
 check("function f() { try { throw 1; } finally { log = log + \"f\"; } } let log = \"\"; try { try { f(); } catch (e) { throw e + 1; } } catch (e) { return [e, log]; }", "[2,\"f\"]", "a rethrow from a caller's catch reaches an outer catch");
 
+// nested finallys keep their own pending completion.
+check("let log = \"\"; function f() { try { return 1; } finally { try { log = log + \"x\"; } finally { log = log + \"i\"; } } } return [f(), log];", "[1,\"xi\"]", "a nested finally inside a finally keeps the pending return");
+check("let log = \"\"; try { try { throw 1; } finally { try { log = log + \"x\"; } finally { log = log + \"i\"; } } } catch (e) { return [e, log]; }", "[1,\"xi\"]", "a nested finally inside a finally keeps the pending throw");
+check("let log = \"\"; function f() { try { return 1; } finally { try { throw 2; } catch (e) { log = log + \"c\"; } finally { log = log + \"i\"; } } } return [f(), log];", "[1,\"ci\"]", "a nested try/catch/finally inside a finally keeps the pending return");
+check("let log = \"\"; function f() { try { try { return 1; } finally { log = log + \"i\"; } } finally { log = log + \"o\"; } } return [f(), log];", "[1,\"io\"]", "nested finallys run inner then outer on return");
+check("let log = \"\"; function f() { try { try { return 1; } finally { return 2; } } finally { log = log + \"o\"; } } return [f(), log];", "[2,\"o\"]", "a return in an inner finally still runs the outer finally");
+check("let log = \"\"; function f() { try { try { throw 1; } finally { throw 2; } } finally { log = log + \"o\"; } } try { f(); } catch (e) { return [e, log]; }", "[2,\"o\"]", "a throw in an inner finally still runs the outer finally");
+
 println("try finally ok");
