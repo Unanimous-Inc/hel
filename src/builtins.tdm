@@ -166,6 +166,14 @@ export fn install_globals(rt: any): void {
   def(rt, object, "getOwnPropertyDescriptor", "Object.getOwnPropertyDescriptor");
   def(rt, object, "fromEntries", "Object.fromEntries");
   def(rt, object, "groupBy", "Object.groupBy");
+  const objectProto = new_object(rt.heap);
+  objectProto.props.set("constructor", object);
+  object.props.set("prototype", objectProto);
+  rt.heap.objectProto = objectProto;
+  math.proto = objectProto;
+  json.proto = objectProto;
+  console.proto = objectProto;
+  globalObj.proto = objectProto;
   g.props.set("Object", object);
   globalObj.props.set("Object", object);
 
@@ -176,6 +184,7 @@ export fn install_globals(rt: any): void {
   def(rt, array, "of", "Array.of");
   const arrayProto = new_array(rt.heap);
   arrayProto.props.set("constructor", array);
+  arrayProto.proto = objectProto;
   install_array_methods(rt, arrayProto);
   array.props.set("prototype", arrayProto);
   g.props.set("Array", array);
