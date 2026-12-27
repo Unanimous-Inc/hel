@@ -1099,6 +1099,7 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
         }
       } else {
         const len = length_of(rt, src);
+        array_create_len(rt, len);
         let i = 0;
         while (i < len) {
           out.items.push(get_el(rt, src, i));
