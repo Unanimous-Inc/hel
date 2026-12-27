@@ -40,4 +40,15 @@ check("switch (0) { case -0: return \"matched\"; default: return \"no\"; }", "\"
 check("function f(x) { switch (x) { case 1: return \"one\"; default: return \"other\"; } } return [f(1), f(2)];", "[\"one\",\"other\"]", "return inside a switch returns from the function");
 check("try { switch (1) { case 1: throw new RangeError(\"boom\"); } } catch (e) { return e.kind + \":\" + e.message; }", "\"RangeError:boom\"", "throw inside a switch reaches the enclosing catch");
 check("let out = \"\"; try { switch (1) { case 1: out = out + \"t\"; break; } } finally { out = out + \"f\"; } return out;", "\"tf\"", "break out of a switch inside try still runs finally");
-println("switch basics ok");
+// Syntax errors and hoisting inside clauses.
+fails("switch (1) { default: break; default: break; }", "SyntaxError", "two default clauses");
+fails("case 1: break;", "SyntaxError", "case outside a switch");
+fails("default: break;", "SyntaxError", "default outside a switch");
+fails("switch (1) { case 1 break; }", "SyntaxError", "a case needs a colon");
+fails("switch (1) { case 1: break;", "SyntaxError", "a switch needs its closing brace");
+fails("switch (1) { foo: break; }", "SyntaxError", "a clause must start with case or default");
+fails("break;", "SyntaxError", "break outside a loop or switch");
+check("switch (1) { case 1: var x = 7; break; } return x;", "7", "var inside a clause is hoisted to the function");
+check("switch (1) { case 1: return f(); } function f() { return 5; }", "5", "a function declaration inside a clause is defined at entry");
+check("let out = \"\"; switch (1) { case 1: let y = 3; out = out + y; break; } return out;", "\"3\"", "let inside a clause binds for the function");
+println("switch ok");
