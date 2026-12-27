@@ -230,7 +230,8 @@ committed — `make test262` copies them from a local checkout.
 The table below is `script/test262-table.sh` run against the tree at its 24 Dec build, one directory
 per run with a 180 s cap, each judged by its own frontmatter (negative tests must fail in the phase
 and with the error type they name). Areas below are the top two path segments; the per-directory
-rows, with failure reasons, come from `bin/hel test262 test262/cases/<dir>`.
+rows, with failure reasons, come from `bin/hel test262 test262/cases/<dir>`. The Array row predates
+the `Array.prototype` work described below and is due a re-measure on a quiet box.
 
 | area | pass | total | share |
 |---|---:|---:|---:|
@@ -246,12 +247,17 @@ Two of the 62 selected directories are not in that total: `built-ins/Array/proto
 `built-ins/Array/prototype/push` each hit the 180 s cap without printing a total. The per-area table
 is regenerated with `make test262`.
 
-`built-ins/Array` is the weak area and it is worth being precise about why. Arrays carry their
-methods on the instance, `Array.prototype` is an empty object, and each array built-in accepts a
-real array only (`as_array` checks the brand). So the tests that borrow a method through
-`Array.prototype.slice.call(arrayLike)` fail, and all 46 `built-ins/Array/prototype/slice` tests
-fail that way. The fractional-index crash that used to abort that directory is fixed: `norm_index`
-now truncates toward zero before clamping, so `[1,2,3].slice(0.5, 2.5)` answers instead of aborting.
+`built-ins/Array` is still the weak area, and the shape of the gap changed. The methods now live on
+`Array.prototype`, which is itself an array, arrays inherit from it, and every method accepts an
+array-like receiver — an object with a `length` and indexed properties, or a string — so
+`Array.prototype.slice.call(arrayLike)`, `Array.from(arrayLike)` and the rest work the way the
+reference defines them. What remains is the object model around them: properties have no
+descriptors, so `Array.prototype`'s methods are enumerable own properties and `Object.keys` lists
+them; `Array.prototype` has no `Object.prototype` above it; `Symbol.isConcatSpreadable` and
+`Symbol.species` are not supported; `keys`, `values` and `entries` answer arrays rather than
+iterators; and a hole reads as `undefined` rather than being preserved. The fractional-index crash
+that used to abort the slice directory is fixed: `norm_index` truncates toward zero before clamping,
+so `[1,2,3].slice(0.5, 2.5)` answers instead of aborting.
 
 ## Language
 
@@ -261,7 +267,9 @@ Implemented: arithmetic, comparison, equality, bitwise and logical operators; `l
 object and array literals with spread; member and index access; `try`/`catch`/`finally`, `throw`;
 `typeof`, `void`, `delete`; `new` for the built-in constructors and a program's own functions;
 `await` at the host boundary; the string, array, number, object, Math and JSON methods listed in
-`src/builtins.tdm`.
+`src/builtins.tdm`. Array methods live on `Array.prototype` (itself an array) and accept any
+array-like receiver — an object with a `length` and indexed properties, or a string — so
+`Array.prototype.slice.call(arrayLike)` works.
 
 Named boundaries — each a `SyntaxError` or a `ReferenceError` that names the construct, not a silent
 misparse: classes, generators, template literals, destructuring, regexp literals and `RegExp`,
