@@ -1409,25 +1409,33 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
     return len + count;
   }
   if (name == "Array.prototype.slice") {
-    const arr = as_array(rt, thisVal, "slice");
-    const len = arr.items.length;
+    const recv = receiver(rt, thisVal, "slice");
+    const len = length_of(rt, recv);
     const start = args.length > 0 ? norm_index(to_number(rt.heap, args[0]), len) : 0;
     const end = args.length > 1 && args[1] !== undefined ? norm_index(to_number(rt.heap, args[1]), len) : len;
     const out = new_array(rt.heap);
     let i = start;
     while (i < end) {
-      out.items.push(arr.items[i]);
+      if (has_el(rt, recv, i)) {
+        out.items.push(get_el(rt, recv, i));
+      } else {
+        out.items.push(undefined);
+      }
       i = i + 1;
     }
     return out;
   }
   if (name == "Array.prototype.splice") {
-    const arr = as_array(rt, thisVal, "splice");
-    const len = arr.items.length;
+    const recv = receiver(rt, thisVal, "splice");
+    const len = length_of(rt, recv);
     const start = args.length > 0 ? norm_index(to_number(rt.heap, args[0]), len) : 0;
     let count = len - start;
     if (args.length > 1) {
       count = to_number(rt.heap, args[1]);
+      if (count != count) {
+        count = 0;
+      }
+      count = count < 0 ? Math.ceil(count) : Math.floor(count);
       if (count < 0) {
         count = 0;
       }
@@ -1438,37 +1446,45 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
     const removed = new_array(rt.heap);
     let i = 0;
     while (i < count) {
-      removed.items.push(arr.items[start + i]);
+      removed.items.push(get_el(rt, recv, start + i));
       i = i + 1;
     }
-    const out: any[] = [];
-    i = 0;
-    while (i < start) {
-      out.push(arr.items[i]);
-      i = i + 1;
-    }
-    i = 2;
-    while (i < args.length) {
-      out.push(args[i]);
-      i = i + 1;
-    }
+    const tail: any[] = [];
     i = start + count;
     while (i < len) {
-      out.push(arr.items[i]);
+      tail.push(get_el(rt, recv, i));
       i = i + 1;
     }
-    arr.items = out;
+    let idx = start;
+    i = 2;
+    while (i < args.length) {
+      set_el(rt, recv, idx, args[i]);
+      idx = idx + 1;
+      i = i + 1;
+    }
+    i = 0;
+    while (i < tail.length) {
+      set_el(rt, recv, idx, tail[i]);
+      idx = idx + 1;
+      i = i + 1;
+    }
+    set_length(rt, recv, idx);
     return removed;
   }
   if (name == "Array.prototype.concat") {
-    const arr = as_array(rt, thisVal, "concat");
+    const recv = receiver(rt, thisVal, "concat");
     const out = new_array(rt.heap);
-    let i = 0;
-    while (i < arr.items.length) {
-      out.items.push(arr.items[i]);
-      i = i + 1;
+    if (recv is HObj && (recv as HObj).brand == "array") {
+      const arr = recv as HObj;
+      let i = 0;
+      while (i < arr.items.length) {
+        out.items.push(arr.items[i]);
+        i = i + 1;
+      }
+    } else {
+      out.items.push(recv);
     }
-    i = 0;
+    let i = 0;
     while (i < args.length) {
       const el = args[i];
       if (el is HObj && (el as HObj).brand == "array") {
@@ -1486,15 +1502,16 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
     return out;
   }
   if (name == "Array.prototype.join") {
-    const arr = as_array(rt, thisVal, "join");
+    const recv = receiver(rt, thisVal, "join");
     const sep = args.length > 0 && args[0] !== undefined ? to_string(rt.heap, args[0]) : ",";
+    const len = length_of(rt, recv);
     let out = "";
     let i = 0;
-    while (i < arr.items.length) {
+    while (i < len) {
       if (i > 0) {
         out = out + sep;
       }
-      const el = arr.items[i];
+      const el = get_el(rt, recv, i);
       if (!is_nullish(el)) {
         out = out + to_string(rt.heap, el);
       }
@@ -1503,14 +1520,21 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
     return out;
   }
   if (name == "Array.prototype.toString") {
-    const arr = as_array(rt, thisVal, "toString");
+    const recv = receiver(rt, thisVal, "toString");
+    if (recv is HObj && (recv as HObj).brand != "array") {
+      const joinFn = obj_get(recv as HObj, "join");
+      if (is_callable(joinFn)) {
+        return rt.invoke(rt, joinFn, recv, []);
+      }
+    }
+    const len = length_of(rt, recv);
     let out = "";
     let i = 0;
-    while (i < arr.items.length) {
+    while (i < len) {
       if (i > 0) {
         out = out + ",";
       }
-      const el = arr.items[i];
+      const el = get_el(rt, recv, i);
       if (!is_nullish(el)) {
         out = out + to_string(rt.heap, el);
       }
@@ -1519,15 +1543,18 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
     return out;
   }
   if (name == "Array.prototype.reverse") {
-    const arr = as_array(rt, thisVal, "reverse");
-    const out: any[] = [];
-    let i = arr.items.length - 1;
-    while (i >= 0) {
-      out.push(arr.items[i]);
-      i = i - 1;
+    const recv = receiver(rt, thisVal, "reverse");
+    const len = length_of(rt, recv);
+    let i = 0;
+    while (i < Math.floor(len / 2)) {
+      const j = len - 1 - i;
+      const a = get_el(rt, recv, i);
+      const b = get_el(rt, recv, j);
+      set_el(rt, recv, i, b);
+      set_el(rt, recv, j, a);
+      i = i + 1;
     }
-    arr.items = out;
-    return arr;
+    return recv;
   }
   if (name == "Array.prototype.indexOf" || name == "Array.prototype.lastIndexOf"
     || name == "Array.prototype.includes") {
