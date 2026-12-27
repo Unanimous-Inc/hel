@@ -22,7 +22,7 @@ export fn is_index_key(key: string): boolean {
     }
     i = i + 1;
   }
-  return true;
+  return Number(key) <= 4294967294;
 }
 
 fn def(rt: any, obj: HObj, key: string, native: string): void {
