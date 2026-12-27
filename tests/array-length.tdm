@@ -80,6 +80,11 @@ check("return Array.from({ 0: \"a\", 1: \"b\", length: 2 });", "[\"a\",\"b\"]", 
 check("let a = []; a[4294967295] = 1; return [a.length, a[4294967295], \"4294967295\" in a];", "[0,1,true]", "2^32 - 1 is a plain property, not an array index");
 check("let a = []; a[4294967296] = 2; return [a.length, a[4294967296]];", "[0,2]", "2^32 is a plain property, not an array index");
 check("let a = []; a[3] = \"x\"; return [a.length, a[3]];", "[4,\"x\"]", "an ordinary index still grows the array");
+check("let a = []; a[-1] = \"neg\"; return [a.length, a[-1]];", "[0,\"neg\"]", "a negative numeric key is a plain property");
+
+// A native throw reached through call or apply is still caught by the caller's catch.
+check("try { [].reduce.call({ length: 0 }, function (a, b) { return a + b; }); return \"no\"; } catch (e) { return e.name; }", "\"TypeError\"", "a native throw through call is caught by the caller's catch");
+check("try { Array.prototype.map.call(null, function (x) { return x; }); return \"no\"; } catch (e) { return e.name; }", "\"TypeError\"", "map on null through call is caught by the caller's catch");
 
 // push on an array-like writes the element and the length without a RangeError.
 check("const o = { length: 4294967296 }; const n = Array.prototype.push.call(o, \"x\"); return [n, o.length, o[4294967296]];", "[4294967297,4294967297,\"x\"]", "push on an array-like with a length of 2^32 writes the element and the length");
