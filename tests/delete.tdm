@@ -1,0 +1,63 @@
+// `delete`: removes an own property and answers the reference's boolean. An array index clears the
+// slot (a hole reads as undefined), an array's length and a string's index or length cannot be
+// deleted, an inherited property is left alone, and a declared name answers false.
+import { make, execute } from "../src/index.tdm";
+
+fn check(source: string, expected: string, label: string): void {
+  const r = execute(make(new Map()), source);
+  assert(r.get("ok") === true, label + " ran: " + String(r.get("error")));
+  assert(r.get("value") === expected, label + ": " + String(r.get("value")));
+}
+
+fn fails(source: string, kind: string, label: string): void {
+  const r = execute(make(new Map()), source);
+  assert(r.get("ok") === false, label + " must fail");
+  assert(r.get("error").get("kind") === kind, label + " fails as " + kind + ": " + String(r.get("error").get("kind")));
+}
+
+// Deleting an own property of an object.
+check("const o = { a: 1 }; return [delete o.a, o.a, o.hasOwnProperty(\"a\")];", "[true,null,false]", "delete removes an own property");
+check("const o = { a: 1, b: 2 }; delete o.a; return o;", "{\"b\":2}", "the deleted property is gone from the object");
+check("const o = { a: 1 }; return [delete o.b, o.a];", "[true,1]", "deleting a missing property answers true");
+check("const o = { a: 1 }; return [delete o.a, delete o.a];", "[true,true]", "deleting twice answers true both times");
+check("const o = { a: 1 }; delete o.a; o.a = 2; return o.a;", "2", "a deleted property can be set again");
+check("const o = { a: 1 }; return [delete o.a, Object.keys(o)];", "[true,[]]", "a deleted property leaves Object.keys");
+check("const o = { a: 1, b: 2 }; delete o.a; return [Object.keys(o), o.hasOwnProperty(\"b\")];", "[[\"b\"],true]", "the other properties stay");
+check("const o = { a: 1 }; return [delete o.a, JSON.stringify(o)];", "[true,\"{}\"]", "a deleted property does not serialize");
+check("const o = { a: 1 }; return [delete o.a, o.a === undefined, typeof o.a];", "[true,true,\"undefined\"]", "a deleted property reads as undefined");
+check("const o = { a: 1 }; return [delete o.a, \"a\" in o, \"toString\" in o];", "[true,false,true]", "a deleted property is no longer in the object");
+check("const o = { a: 1 }; const f = function () { return delete o.a; }; return [f(), o.a];", "[true,null]", "delete works inside a function");
+check("const o = { a: { b: 1 } }; return [delete o.a.b, o.a.b, o.a];", "[true,null,{}]", "delete reaches a nested property");
+
+// Computed keys and inherited properties.
+check("const o = { a: 1 }; const k = \"a\"; return [delete o[k], o.a];", "[true,null]", "delete with a computed key");
+check("const o = { a: 1 }; return [delete o[\"a\"], \"a\" in o];", "[true,false]", "delete with a string key");
+check("const o = {}; o[1] = \"x\"; return [delete o[1], o[1]];", "[true,null]", "delete with a numeric key");
+check("const o = { a: 1 }; return [delete o.toString, typeof o.toString];", "[true,\"function\"]", "deleting an inherited property leaves it inherited");
+check("const o = { a: 1 }; return [delete o.a, o.toString(), o.constructor === Object];", "[true,\"[object Object]\",true]", "Object.prototype stays above the object after a delete");
+check("const o = { a: 1 }; return [delete o.a, Object.getPrototypeOf(o) === Object.prototype, Object.prototype.isPrototypeOf(o)];", "[true,true,true]", "the prototype chain is untouched by delete");
+check("const o = { a: 1 }; return [delete o.a, o.valueOf() === o, o.toLocaleString()];", "[true,true,\"[object Object]\"]", "the inherited methods still work after a delete");
+check("const o = { a: 1 }; return [delete o.a, o.hasOwnProperty(\"toString\"), o.hasOwnProperty(\"hasOwnProperty\")];", "[true,false,false]", "the inherited methods are not own properties");
+
+// Arrays: an index clears the slot, length cannot be deleted.
+check("const a = [1, 2, 3]; return [delete a[0], a.length, a[0], a[1]];", "[true,3,null,2]", "delete clears an array slot and keeps the length");
+check("const a = [1, 2, 3]; delete a[1]; return [a[0], a[1], a[2], a.length];", "[1,null,3,3]", "the other slots stay");
+check("const a = [1, 2, 3]; return [delete a.length, a.length];", "[false,3]", "an array's length cannot be deleted");
+check("const a = [1, 2]; a.foo = \"x\"; return [delete a.foo, a.foo, a.length];", "[true,null,2]", "delete removes a named property of an array");
+check("const a = [1, 2]; return [delete a[5], a.length];", "[true,2]", "deleting an index past the end answers true and keeps the length");
+
+// Strings and primitives.
+check("return [delete \"abc\"[0], delete \"abc\".length, delete \"abc\".x];", "[false,false,true]", "a string's index and length cannot be deleted");
+check("return [delete (5).x, delete true.x];", "[true,true]", "a primitive has no own properties to delete");
+
+// Identifiers and non-references.
+check("var v = 1; return [delete v, v];", "[false,1]", "a declared name cannot be deleted");
+check("return delete zzz;", "true", "an undeclared name answers true");
+check("return delete 5;", "true", "delete of a non-reference answers true");
+
+// Null and undefined receivers throw.
+fails("delete null.x;", "TypeError", "delete on null");
+fails("delete undefined.x;", "TypeError", "delete on undefined");
+fails("const o = null; delete o.a;", "TypeError", "delete on a null variable");
+
+println("delete ok");
