@@ -1309,15 +1309,27 @@ export fn invoke_sync(rt: Rt, callee: any, thisVal: any, args: any[]): any {
   const base = rt.frames.length;
   const savedBase = rt.baseLevel;
   rt.baseLevel = base;
-  call_value(rt, callee, thisVal, args);
+  try {
+    call_value(rt, callee, thisVal, args);
+  } catch (e) {
+    rt.baseLevel = savedBase;
+    throw e;
+  }
   if (rt.pending != null) {
+    rt.baseLevel = savedBase;
     throw new JsThrow(make_error(rt.heap, "TypeError", "a host call that suspends cannot run inside a built-in callback here"));
   }
   if (rt.frames.length == base) {
     rt.baseLevel = savedBase;
     return rt.native_value;
   }
-  const status = run(rt);
+  let status = 0;
+  try {
+    status = run(rt);
+  } catch (e) {
+    rt.baseLevel = savedBase;
+    throw e;
+  }
   rt.baseLevel = savedBase;
   if (status == RUN_SUSPENDED) {
     return undefined;
