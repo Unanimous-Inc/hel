@@ -1,0 +1,75 @@
+// Object.prototype is the root of the prototype chain: objects inherit it, Array.prototype sits
+// above it, and its methods (hasOwnProperty, toString, valueOf, isPrototypeOf, propertyIsEnumerable,
+// toLocaleString) are the ones the reference defines.
+import { make, execute } from "../src/index.tdm";
+
+fn check(source: string, expected: string, label: string): void {
+  const r = execute(make(new Map()), source);
+  assert(r.get("ok") === true, label + " ran: " + String(r.get("error")));
+  assert(r.get("value") === expected, label + ": " + String(r.get("value")));
+}
+
+fn fails(source: string, kind: string, label: string): void {
+  const r = execute(make(new Map()), source);
+  assert(r.get("ok") === false, label + " must fail");
+  assert(r.get("error").get("kind") === kind, label + " fails as " + kind + ": " + String(r.get("error").get("kind")));
+}
+
+// The chain: {} -> Object.prototype -> null, [] -> Array.prototype -> Object.prototype -> null.
+check("return [typeof Object.prototype, Object.getPrototypeOf({}) === Object.prototype, Object.getPrototypeOf(Object.prototype) === null];", "[\"object\",true,true]", "Object.prototype is the root of the chain");
+check("return [Object.getPrototypeOf(Array.prototype) === Object.prototype, Object.getPrototypeOf([]) === Array.prototype];", "[true,true]", "Array.prototype sits above Object.prototype");
+check("return [({}).constructor === Object, [].constructor === Array, Object.prototype.constructor === Object];", "[true,true,true]", "constructors come from the prototypes");
+check("return [typeof ({}).hasOwnProperty, typeof ({}).toString, typeof ({}).valueOf, typeof ({}).isPrototypeOf, typeof ({}).propertyIsEnumerable, typeof ({}).toLocaleString];", "[\"function\",\"function\",\"function\",\"function\",\"function\",\"function\"]", "objects inherit the Object.prototype methods");
+check("return [({ a: 1 }).toString === Object.prototype.toString, [].toString === Array.prototype.toString];", "[true,true]", "Array.prototype.toString shadows Object.prototype.toString");
+
+// hasOwnProperty: own properties only, with array indices, length and string indices.
+check("return [({ a: 1 }).hasOwnProperty(\"a\"), ({}).hasOwnProperty(\"toString\"), [1, 2].hasOwnProperty(\"0\"), [1, 2].hasOwnProperty(\"length\"), [1, 2].hasOwnProperty(\"map\")];", "[true,false,true,true,false]", "hasOwnProperty tells own from inherited");
+check("return [\"abc\".hasOwnProperty(\"0\"), \"abc\".hasOwnProperty(\"3\"), \"abc\".hasOwnProperty(\"length\")];", "[true,false,true]", "hasOwnProperty on a string");
+check("return [(5).hasOwnProperty(\"x\"), true.hasOwnProperty(\"x\")];", "[false,false]", "hasOwnProperty on a number and a boolean");
+check("return [({}).hasOwnProperty(\"hasOwnProperty\"), Object.prototype.hasOwnProperty(\"hasOwnProperty\")];", "[false,true]", "Object.prototype owns its own methods");
+check("return [({}).hasOwnProperty.call({ a: 1 }, \"a\"), Object.prototype.hasOwnProperty.call([1], \"0\")];", "[true,true]", "hasOwnProperty borrows onto any receiver");
+check("return [Object.prototype.hasOwnProperty.call(\"abc\", \"1\"), Object.prototype.hasOwnProperty.call(5, \"x\")];", "[true,false]", "hasOwnProperty borrowed onto a string and a number");
+check("const o = { a: 1 }; return [delete o.a, o.hasOwnProperty(\"a\"), o.hasOwnProperty(\"toString\")];", "[true,false,false]", "a deleted property is no longer own");
+check("return [Object.assign({}, { a: 1 }).hasOwnProperty(\"a\"), Object.assign({}, { a: 1 }).hasOwnProperty(\"toString\")];", "[true,false]", "Object.assign copies own properties only");
+fails("Object.prototype.hasOwnProperty.call(null, \"x\");", "TypeError", "hasOwnProperty on null");
+fails("Object.prototype.hasOwnProperty.call(undefined, \"x\");", "TypeError", "hasOwnProperty on undefined");
+
+// toString: the class tag of the receiver.
+check("return Object.prototype.toString.call([]);", "\"[object Array]\"", "toString tags an array");
+check("return Object.prototype.toString.call({});", "\"[object Object]\"", "toString tags an object");
+check("return [Object.prototype.toString.call(\"a\"), Object.prototype.toString.call(5), Object.prototype.toString.call(true), Object.prototype.toString.call(null), Object.prototype.toString.call(undefined)];", "[\"[object String]\",\"[object Number]\",\"[object Boolean]\",\"[object Null]\",\"[object Undefined]\"]", "toString tags primitives");
+check("return [Object.prototype.toString.call(function () {}), Object.prototype.toString.call(new Error(\"x\"))];", "[\"[object Function]\",\"[object Error]\"]", "toString tags a function and an error");
+check("return [Object.prototype.toString.call(Array.prototype), Object.prototype.toString.call(Object.prototype)];", "[\"[object Array]\",\"[object Object]\"]", "toString tags the prototypes themselves");
+check("return [Object.prototype.toString.call(Math), Object.prototype.toString.call(JSON)];", "[\"[object Math]\",\"[object JSON]\"]", "toString tags Math and JSON");
+check("const o = { a: 1 }; o.toString = function () { return \"own\"; }; return [o.toString(), Object.prototype.toString.call(o)];", "[\"own\",\"[object Object]\"]", "an own toString shadows the inherited one");
+
+// valueOf and toLocaleString.
+check("const o = { a: 1 }; return [o.valueOf() === o, o.toString()];", "[true,\"[object Object]\"]", "valueOf answers the receiver");
+check("return [Object.prototype.valueOf.call(5), Object.prototype.valueOf.call(\"a\")];", "[5,\"a\"]", "valueOf answers a primitive receiver");
+check("return [({ a: 1 }).toLocaleString(), [1, 2].toLocaleString(), (5).toLocaleString()];", "[\"[object Object]\",\"1,2\",\"5\"]", "toLocaleString answers the string form");
+
+// isPrototypeOf walks the receiver's chain.
+check("return [Object.prototype.isPrototypeOf({}), Object.prototype.isPrototypeOf([]), Array.prototype.isPrototypeOf([]), Object.prototype.isPrototypeOf(Object.prototype)];", "[true,true,true,false]", "isPrototypeOf walks the chain");
+check("return [({}).isPrototypeOf({}), Object.prototype.isPrototypeOf({}), Array.prototype.isPrototypeOf({})];", "[false,true,false]", "isPrototypeOf is false for an unrelated prototype");
+check("return [Object.prototype.isPrototypeOf.call(Object.prototype, {}), Object.prototype.isPrototypeOf.call(Array.prototype, [])];", "[true,true]", "isPrototypeOf borrows onto any prototype");
+
+// propertyIsEnumerable: own properties, except an array's length.
+check("return [({ a: 1 }).propertyIsEnumerable(\"a\"), ({}).propertyIsEnumerable(\"toString\"), [1].propertyIsEnumerable(\"0\"), [1].propertyIsEnumerable(\"length\")];", "[true,false,true,false]", "propertyIsEnumerable is own and not an array's length");
+
+// Objects with no prototype stay bare.
+check("const o = Object.create(null); return [Object.getPrototypeOf(o) === null, typeof o.toString, typeof o.hasOwnProperty];", "[true,\"undefined\",\"undefined\"]", "Object.create(null) has no prototype");
+check("const p = {}; return [Object.getPrototypeOf(Object.create(null)) === null, Object.getPrototypeOf(Object.create(p)) === p];", "[true,true]", "Object.create keeps the prototype it is given");
+check("const o = {}; Object.setPrototypeOf(o, null); return [Object.getPrototypeOf(o) === null, typeof o.toString];", "[true,\"undefined\"]", "setPrototypeOf to null removes Object.prototype");
+check("const o = Object.create({ a: 1 }); return [o.a, o.hasOwnProperty(\"a\"), Object.getPrototypeOf(o).a];", "[1,false,1]", "an inherited property is visible but not own");
+
+// Errors inherit Object.prototype, and name is the error's kind rather than an own property.
+check("const e = new Error(\"boom\"); return [e.hasOwnProperty(\"message\"), e.hasOwnProperty(\"toString\"), Object.prototype.isPrototypeOf(e), e.name, e.message];", "[true,false,true,\"Error\",\"boom\"]", "errors inherit Object.prototype");
+check("return [Object.prototype.toString.call(new RangeError(\"r\")), new RangeError(\"r\").hasOwnProperty(\"name\"), new RangeError(\"r\").hasOwnProperty(\"message\")];", "[\"[object Error]\",false,true]", "an error's name is its kind, not an own property");
+
+// Math and JSON inherit Object.prototype too.
+check("return [Math.hasOwnProperty(\"abs\"), Math.hasOwnProperty(\"toString\")];", "[true,false]", "Math inherits Object.prototype");
+check("return Object.keys({ a: 1, b: 2 });", "[\"a\",\"b\"]", "Object.keys lists own properties only");
+check("let seen = []; for (const k in { a: 1 }) { seen.push(k); } return seen;", "[\"a\"]", "for-in does not list Object.prototype's methods");
+check("return [Object.getOwnPropertyNames(Object.prototype).indexOf(\"hasOwnProperty\") >= 0, Object.getOwnPropertyNames(Object.prototype).indexOf(\"toString\") >= 0];", "[true,true]", "Object.prototype's methods are own properties of it");
+
+println("object prototype ok");
