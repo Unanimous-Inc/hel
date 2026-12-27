@@ -53,7 +53,7 @@ The CLI has five commands: `run` (with `--suspend-to <state>`), `eval`, `resume`
 ## Using it from tandem
 
 ```tandem
-import { make, execute, host, host_async, fail } from "../hel/src/index.tdm";
+import { make, execute, host, host_async, fail } from "hel";
 
 const hosts = new Map();
 hosts.set("double", host((args: any[], call: any): any => Number(args[0]) * 2));
