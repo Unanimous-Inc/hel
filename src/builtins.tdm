@@ -173,6 +173,7 @@ export fn install_globals(rt: any): void {
   def(rt, objectProto, "valueOf", "Object.prototype.valueOf");
   def(rt, objectProto, "isPrototypeOf", "Object.prototype.isPrototypeOf");
   def(rt, objectProto, "propertyIsEnumerable", "Object.prototype.propertyIsEnumerable");
+  def(rt, objectProto, "toLocaleString", "Object.prototype.toLocaleString");
   object.props.set("prototype", objectProto);
   rt.heap.objectProto = objectProto;
   math.proto = objectProto;
@@ -1386,6 +1387,9 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
       return false;
     }
     return own_property(rt, thisVal, key);
+  }
+  if (name == "Object.prototype.toLocaleString") {
+    return to_string(rt.heap, thisVal);
   }
   if (name == "Object.defineProperty") {
     const src = arg(args, 0);
