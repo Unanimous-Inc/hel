@@ -224,6 +224,18 @@ export fn to_length(h: Heap, v: any): number {
   return i;
 }
 
+// An array's own length: a number that is an integer in 0 .. 2^32 - 1. ArraySetLength refuses
+// anything else with a RangeError ("Invalid array length"), including NaN and a non-integer.
+export fn valid_array_length(n: number): boolean {
+  if (n != n) {
+    return false;
+  }
+  if (n < 0 || n > 4294967295) {
+    return false;
+  }
+  return Math.floor(n) == n;
+}
+
 export fn number_to_string(n: number): string {
   if (n != n) {
     return "NaN";
