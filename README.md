@@ -280,9 +280,27 @@ so `Array.prototype.slice.call(arrayLike)` works. `Object.prototype` is the root
 `toLocaleString`); objects, arrays, errors, `Math` and `JSON` inherit it, and `Object.create(null)`
 has no prototype.
 
+Properties carry descriptors: `Object.defineProperty` and `Object.defineProperties` store `writable`,
+`enumerable` and `configurable` (a property they create defaults to all three false, a redefinition
+keeps the attributes the descriptor leaves out, and an incompatible redefinition of a
+non-configurable property throws `TypeError`), and `Object.getOwnPropertyDescriptor` reports them
+along with `get`/`set` for an accessor. Accessor properties created that way run their getter and
+setter with the receiver as `this`, whether own or inherited; a write to a non-writable property or
+a getter-only accessor is ignored in sloppy mode and throws `TypeError` in strict mode. The reads
+that walk own properties honour the attributes: `Object.keys`, `values`, `entries`, `assign`,
+`JSON.stringify` and `for-in` visit enumerable properties only and invoke getters,
+`Object.getOwnPropertyNames` lists every own property including non-enumerable ones and accessors,
+and `propertyIsEnumerable` answers from the attribute. Built-in methods, constants and
+`constructor`/`prototype` links are non-enumerable, so `Object.keys(Array.prototype)` is empty. An
+array's `length` is writable, non-enumerable and non-configurable, and `defineProperty` on it can
+resize the array or make it read-only. Attributes and accessors survive a snapshot. One divergence
+remains: an accessor created between two data properties is listed after the data properties,
+because accessors live in their own table beside the data properties.
+
 Named boundaries — each a `SyntaxError` or a `ReferenceError` that names the construct, not a silent
 misparse: classes, generators, destructuring, regexp literals and `RegExp`, `Symbol`, `BigInt`,
-`Proxy`/`Reflect`, modules, `eval`, `with`, getters and setters, `arguments`, async function syntax
+`Proxy`/`Reflect`, modules, `eval`, `with`, getter and setter syntax in object literals (accessor
+properties are created with `Object.defineProperty`), `arguments`, async function syntax
 (a suspending host call is the async boundary), optional catch binding, and per-iteration `let`
 bindings inside a loop whose closures capture the loop variable.
 
