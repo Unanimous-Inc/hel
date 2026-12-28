@@ -887,11 +887,18 @@ fn write_prop(o: HObj, k: string, v: any): void {
   o.props.set(k, v);
 }
 
-// One entry of Object.keys, values, entries or getOwnPropertyNames.
-fn push_entry(rt: any, out: HObj, name: string, k: string, v: any): void {
+// One entry of Object.keys, values, entries or getOwnPropertyNames. Only values and entries read
+// the property, so Object.keys never invokes a getter.
+fn push_entry(rt: any, out: HObj, name: string, k: string, src: any): void {
   if (name == "Object.keys" || name == "Object.getOwnPropertyNames") {
     out.items.push(k);
     return;
+  }
+  let v: any = undefined;
+  if (src is HObj) {
+    v = read_prop(rt, src as HObj, k);
+  } else if (is_str(src)) {
+    v = (src as string)[Number(k)];
   }
   if (name == "Object.values") {
     out.items.push(v);
@@ -1494,13 +1501,13 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
         while (i < o.items.length) {
           const k = String(i);
           if (all || attr_of(o, k, "enumerable")) {
-            push_entry(rt, out, name, k, read_prop(rt, o, k));
+            push_entry(rt, out, name, k, o);
           }
           i = i + 1;
         }
         for (const k of o.props.keys()) {
           if (all || attr_of(o, k, "enumerable")) {
-            push_entry(rt, out, name, k, read_prop(rt, o, k));
+            push_entry(rt, out, name, k, o);
           }
         }
         if (o.accessors != null) {
@@ -1509,7 +1516,7 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
               continue;
             }
             if (all || attr_of(o, k, "enumerable")) {
-              push_entry(rt, out, name, k, read_prop(rt, o, k));
+              push_entry(rt, out, name, k, o);
             }
           }
         }
@@ -1520,13 +1527,13 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
       }
       for (const k of o.props.keys()) {
         if (all || attr_of(o, k, "enumerable")) {
-          push_entry(rt, out, name, k, read_prop(rt, o, k));
+          push_entry(rt, out, name, k, o);
         }
       }
       if (o.accessors != null) {
         for (const k of o.accessors.keys()) {
           if (all || attr_of(o, k, "enumerable")) {
-            push_entry(rt, out, name, k, read_prop(rt, o, k));
+            push_entry(rt, out, name, k, o);
           }
         }
       }
@@ -1536,7 +1543,7 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
       const s = src;
       let i = 0;
       while (i < s.length) {
-        push_entry(rt, out, name, String(i), s[i]);
+        push_entry(rt, out, name, String(i), s);
         i = i + 1;
       }
       if (all) {
