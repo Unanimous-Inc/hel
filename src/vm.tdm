@@ -303,11 +303,15 @@ export fn get_prop(rt: Rt, obj: any, key: string): any {
 }
 
 // An accessor property's setter, called with the receiver as `this`; a missing setter ignores the
-// write.
-fn call_setter(rt: Rt, acc: any, receiver: any, value: any): void {
+// write in sloppy mode and throws TypeError in strict mode.
+fn call_setter(rt: Rt, acc: any, receiver: any, key: string, value: any): void {
   const s = acc.get("set");
   if (is_callable(s)) {
     rt.invoke(rt, s, receiver, [value]);
+    return;
+  }
+  if (rt.strict) {
+    throw new JsThrow(make_error(rt.heap, "TypeError", "Cannot set property " + key + " which has only a getter"));
   }
 }
 
@@ -383,7 +387,7 @@ export fn set_prop(rt: Rt, obj: any, key: string, value: any): void {
         return;
       }
       if (o.accessors != null && o.accessors.has(key)) {
-        call_setter(rt, o.accessors.get(key), obj, value);
+        call_setter(rt, o.accessors.get(key), obj, key, value);
         return;
       }
       if (is_index_key(key)) {
@@ -408,7 +412,7 @@ export fn set_prop(rt: Rt, obj: any, key: string, value: any): void {
       }
       const pa = proto_accessor(rt, o, key);
       if (pa != null) {
-        call_setter(rt, pa, obj, value);
+        call_setter(rt, pa, obj, key, value);
         return;
       }
       if (proto_readonly(rt, o, key)) {
@@ -419,7 +423,7 @@ export fn set_prop(rt: Rt, obj: any, key: string, value: any): void {
       return;
     }
     if (o.accessors != null && o.accessors.has(key)) {
-      call_setter(rt, o.accessors.get(key), obj, value);
+      call_setter(rt, o.accessors.get(key), obj, key, value);
       return;
     }
     if (o.props.has(key)) {
@@ -432,7 +436,7 @@ export fn set_prop(rt: Rt, obj: any, key: string, value: any): void {
     }
     const pa = proto_accessor(rt, o, key);
     if (pa != null) {
-      call_setter(rt, pa, obj, value);
+      call_setter(rt, pa, obj, key, value);
       return;
     }
     if (proto_readonly(rt, o, key)) {
