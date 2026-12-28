@@ -30,6 +30,7 @@ test: bin/hel
 	  printf 'ok (%s)\n' "$$(basename $$file)"; \
 	done
 	sh tests/packages.sh
+	sh tests/dependencies.sh
 	sh tests/cross-process.sh
 	@printf 'all tests ok\n'
 

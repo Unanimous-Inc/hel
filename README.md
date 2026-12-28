@@ -40,7 +40,7 @@ make                                   # bin/hel, built with the tandem compiler
 bin/hel run examples/hello.js          # run a program: {"ok":true,"type":"object","value":{...},"logs":[...]}
 bin/hel eval 'return [1, 2, 3].map(n => n * 2);'
 bin/hel install left-pad@1.3.0         # fetch one pure package into the cache (see Packages)
-make test                              # the tandem cases in tests/, then tests/packages.sh and tests/cross-process.sh
+make test                              # the tandem cases in tests/, then packages.sh, dependencies.sh and cross-process.sh
 make test262                           # vendor the pinned test262 subset from a checkout, print the table
 ```
 
@@ -146,70 +146,106 @@ $ bin/hel run examples/no-ambient.js
   a call throws `RangeError: Maximum call stack size exceeded` (`JSON.stringify` also refuses
   nesting deeper than 200).
 
-## Packages: `install("name@version")`
+## Packages: `install("name@range")`, resolved and locked
 
 A script can bring in a pure npm package with one line:
 
 ```js
-const greet = install("hello-pkg@1.0.0");
+const greet = install("hello-pkg@^1.0.0");
 return greet("hel");
 ```
 
-`install` is a plain global the CLI defines when the program calls it; the specifier is exactly
-`name@version` (no ranges, and a scoped name keeps its leading `@`), written as a string literal in
-the call — a computed specifier is not resolved before the run. Git dependencies are not supported. `bin/hel install name@version` fetches the same package into the cache without
-running a script. `run` and `eval` resolve every `install("...")` in the source before the program
-starts.
+`install` is a plain global the CLI defines when the program calls it. A specifier is a string
+literal `name` or `name@range` (a scoped name keeps its leading `@`; a bare name means any
+published version); a computed specifier is not resolved before the run. `run` and `eval` resolve
+every literal `install("...")` in the source before starting, so a lockfile next to the script
+(default `hel.lock` beside a `run` file, or `--lock <file>`) is written or honoured before the
+program runs. `bin/hel install name@range` does the same resolution and fills the store without
+running a script, writing `hel.lock` in the current directory unless `--lock` names one.
 
-**The fetch and the cache are the host's.** For a miss, hel reads `<registry>/<name>/<version>`
-(default registry `https://registry.npmjs.org`, overridable with `--registry` or `HEL_REGISTRY`),
-takes `dist.tarball` and `dist.integrity`, downloads the tarball, checks its digest, reads the
-`package.json` inside it, and only then writes the entry. The script itself never touches the
-network: the package runs in the same VM as the script and can reach exactly what the script can
-reach.
+**The fetch, the resolver and the store are the host's.**
+The registry defaults to `https://registry.npmjs.org` and can be changed with `--registry` or
+`HEL_REGISTRY`. For every package name the resolver asks the catalog for its packument
+(`<registry>/<name>`, every published version with its `dist.integrity`, `dist.tarball` and
+dependency ranges), chooses one version per name, fetches the tarballs, checks their sha512, reads
+the `package.json` inside each, and only then stores them. The script itself never touches the
+network: a package's `require` reaches only the dependencies it declared in the resolved graph,
+and every package runs in the same VM as the script.
 
-**Eligibility: a pure package only.** A package is installed only when all of these hold; otherwise
-`install` fails with a `PackageError` naming the reason, nothing is written to the cache, and the
-script does not run.
+**Ranges and the resolver.** Ranges understood are exact versions, caret (`^1.2.3`), tilde
+(`~1.2.3`), x-ranges (`1`, `1.2`, `1.2.x`, `*`), comparisons (`>=`, `>`, `<=`, `<`,
+`=`), hyphen ranges and `||` alternatives, with npm's prerelease rule (a prerelease matches
+only an alternative that names a prerelease on the same major.minor.patch). The resolver takes the
+highest version that satisfies every range in the graph, backtracks when a choice makes another
+range impossible, and allows dependency cycles. One version of a name is chosen per graph — nested
+duplicate versions are not supported, so conflicting ranges fail with
+`PackageError: cannot resolve dependencies: no version of <name> satisfies ...`. A resolution
+failure, an unknown package or an ineligible package in the graph refuses the whole run and writes
+nothing to the store or the lockfile. The limits here are deliberate: only `dependencies` are
+followed (`optionalDependencies` are refused, `peerDependencies` are ignored), there are no
+overrides, aliases, dist-tags, git, file or workspace specifiers, and the highest satisfying
+version is chosen without consulting publish dates.
 
-- `package.json` has the same `name` and `version` as the specifier.
+**Eligibility: a package pure enough to live in the sandbox.** A package in the graph is installed
+only when all of these hold; otherwise `install` fails with a `PackageError` naming the reason,
+nothing is written to the store or the lockfile, and the script does not run.
+
+- `package.json` has the same `name` and `version` as the resolved package.
 - No install-time lifecycle script: `preinstall`, `install`, `postinstall` or `prepare` is absent
   or empty in `scripts`. The installer never executes package code, so a package cannot write a
   config file at install time.
 - No native addon: no `gypfile: true`, no `binding.gyp`, no `.node` file in the tarball.
-- No runtime dependency tree: `dependencies` and `optionalDependencies` are absent or empty. hel
-  installs one self-contained package, not a resolved graph.
+- Dependencies are declared as name-to-range strings with parseable ranges; `optionalDependencies`
+  are absent or empty.
 - A CommonJS JavaScript entry: `main` (or `index.js`) ends `.js` or `.cjs` and exists in the
   tarball, and `package.json` does not set `type: module`. ESM entries (`.mjs` or `type: module`)
   and raw TypeScript entries (`.ts`) are refused. A TypeScript-written package whose published
   `main` is its compiled JavaScript — the normal npm shape — is eligible; hel does not transpile.
-- The tarball's sha512 matches the registry's `dist.integrity`. A mismatch fails loudly,
-  `integrity mismatch for name@version`, and caches nothing.
+- The tarball's sha512 matches the integrity the registry (or the lock) declared. A mismatch fails
+  loudly, `integrity mismatch for name@version`, and stores nothing.
 
-The installed entry also has to fit hel's language subset (see [Language](#language)): classes
-and the other named boundaries are refused by the compiler at run time, not silently misread. There is no automatic install of packages the script references as bare names.
+The installed entry also has to fit hel's language subset (see [Language](#language)): classes and
+the other named boundaries are refused by the compiler at run time, not silently misread. There is
+no automatic install of packages the script references as bare names.
 
-**The cache** lives on the sandbox host at `~/.cache/hel/packages` (`--cache <dir>` or
-`HEL_PACKAGE_CACHE` overrides it). An entry is keyed by all three facts — name, version and the
-integrity hash — at `<cache>/<name>/<version>/<algorithm>-<hex digest>/`: the directory holds
-`entry.js`, the package's `package.json`, and `meta.json`; `<cache>/<name>/<version>/current`
-names the integrity key in use. A lookup reads `current`, rehashes `entry.js` and compares it with
-`meta.json`; a corrupted or missing entry is a miss, so a later run fetches again instead of serving
-damaged code. A cache hit makes no network request. With `--offline` (or `HEL_OFFLINE=1`) a miss is
-refused with "cache miss ... offline mode is on" rather than fetched.
+**The lockfile (`hel.lock`) is deterministic and honoured.** It is plain JSON pinned to exact
+versions: `lockfile: 1`, a sorted `roots` list (`spec`, resolved `name`, `version`, `integrity`)
+and a sorted `packages` list (`name`, `version`, `integrity`, `tarball`, `entry`, and its
+`dependencies` ranges). Two resolutions of the same graph produce the same bytes. A later run whose
+roots match the lock's roots reads the lock, checks that each root's range still contains the locked
+version and that every edge is satisfied by the locked versions, and then asks the catalog for
+nothing; missing packages are fetched from the lock's tarball URL and verified against its
+integrity. A different root set, a deleted or unreadable lock, or `--relock` resolves fresh and
+rewrites the lock (only after every package passed). With `--offline` (or `HEL_OFFLINE=1`) nothing
+is fetched: a matching lock plus the shared store answers, and a miss or a lockless run is refused
+with "cache miss ... offline mode is on". The lock does not record a tree digest — the entry hash
+in the store and the tarball's sha512 are the verified facts.
 
-**Confinement is enforced by the sandbox, not by trusting the package.** The installer prepends
-nothing to the host environment and grants the package no host function: its wrapper appends a
-function per package and one `install(spec)` function to the program, and the package body is a
-function in that same program. There is no binding for `fetch`, `require`, `fs`, `process`,
-`child_process`, `env`, `WebSocket` or `XMLHttpRequest` anywhere in the VM, so a package that
-tries any of them — including through `globalThis` — fails with a `ReferenceError` naming the name
-it asked for. `tests/packages.sh` installs a package that attempts each door (host filesystem via
-`require("fs")` and `fs.readFileSync`, network via `fetch`, process spawn via
-`child_process.spawn`, environment via `process.env` and `env.get`) and asserts every attempt
-is refused, that the test's `HEL_SECRET` value never appears in the output, and that a package's
-`postinstall` script never runs. The same test proves the cache: one fetch for two runs, a tampered
-entry refetched, and a cached run that still answers after the registry is stopped.
+**The shared store** lives on the sandbox host at `~/.cache/hel/store` (`--store <dir>`, `--cache`
+as an alias, or `HEL_STORE`; `HEL_PACKAGE_CACHE` is still read as a fallback). An entry is keyed by
+all three facts — name, version and the sha512 integrity — at
+`<store>/<name>/<version>/<algorithm>-<hex digest>/`, holding `entry.js`, the package's
+`package.json` and `meta.json`. A lookup rehashes `entry.js` and compares it with `meta.json`; a
+damaged or missing entry is a miss, so a later run refetches instead of serving damaged code. The
+store is shared by every program, lockfile and registry on the machine and is never evicted — it
+grows with every distinct name/version/integrity installed.
+
+**Confinement is enforced by the sandbox, not by trusting the package.** The installer grants the
+package no host function: its wrapper appends a function per package plus `install(spec)` to the
+program, and each package receives only `module`, `exports` and a `require` that resolves the
+dependencies the lock says it has. There is no binding for `fetch`, `require` of a host module,
+`fs`, `process`, `child_process`, `env`, `WebSocket` or `XMLHttpRequest` anywhere in the VM, so
+a package that tries any of them — including through `globalThis` — fails with a `ReferenceError`
+or `TypeError` naming the missing name. `tests/packages.sh` installs a package that attempts each
+door (host filesystem via `require("fs")` and `fs.readFileSync`, network via `fetch`, process
+spawn via `child_process.spawn`, environment via `process.env` and `env.get`) and asserts every
+attempt is refused, that the test's `HEL_SECRET` value never appears in the output, and that a
+package's `postinstall` script never runs. `tests/packages.sh` and `tests/dependencies.sh` also
+prove the lock and the store: a second run against a lock asks the registry for nothing, a tampered
+store entry is refetched from the locked tarball, a cached run still answers after the registry is
+stopped, the resolver backtracks from a conflicting highest version, a cycle runs, an ineligible
+transitive dependency refuses the graph, and a lock holds a version against a newer publication
+until `--relock`.
 
 ## test262
 
@@ -298,10 +334,12 @@ src/value.tdm     the value model (primitives + heap cells addressed by id) and 
 src/builtins.tdm  Math, JSON, Object, Array, String, Number and the method tables
 src/snapshot.tdm  a run as bytes, and bytes as a run
 src/index.tdm     the package surface: Program, host ABI, results, resume
-src/packages.tdm  pure-package eligibility, registry fetch, integrity check and cache
+src/packages.tdm  pure-package eligibility, registry fetch, integrity check and shared store
+src/semver.tdm    versions and npm-shaped ranges for the resolver
+src/resolver.tdm  the resolver, lockfile read/write and graph assembly
 src/main.tdm      the CLI
 src/test262.tdm   the conformance runner and its table
-tests/            tandem cases (make test), the package proof and the cross-process proof
+tests/            tandem cases (make test), the package and dependency proofs, and cross-process
 examples/         runnable programs, including the one that tries every ambient door
 ```
 
