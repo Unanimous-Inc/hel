@@ -122,6 +122,56 @@ export fn array_proto(rt: any): HObj {
   return array.props.get("prototype") as HObj;
 }
 
+// String.prototype: every method the string_method table names, non-enumerable, with the
+// constructor link back to String and Object.prototype above it.
+fn install_string_proto(rt: any, ctor: any): HObj {
+  const proto = new_object(rt.heap);
+  proto.proto = rt.heap.objectProto;
+  proto.props.set("constructor", ctor);
+  set_attrs(proto, "constructor", true, false, true);
+  def_value(rt, proto, "length", 0);
+  const names: string[] = [
+    "charAt", "charCodeAt", "codePointAt", "at", "slice", "substring", "substr", "indexOf",
+    "lastIndexOf", "includes", "startsWith", "endsWith", "split", "trim", "trimStart", "trimLeft",
+    "trimEnd", "trimRight", "toUpperCase", "toLowerCase", "toLocaleUpperCase", "toLocaleLowerCase",
+    "concat", "repeat", "padStart", "padEnd", "replace", "replaceAll", "toString", "valueOf",
+    "normalize", "localeCompare",
+  ];
+  let i = 0;
+  while (i < names.length) {
+    def(rt, proto, names[i], "String.prototype." + names[i]);
+    i = i + 1;
+  }
+  return proto;
+}
+
+// Number.prototype and Boolean.prototype carry their methods the same way.
+fn install_number_proto(rt: any, ctor: any): HObj {
+  const proto = new_object(rt.heap);
+  proto.proto = rt.heap.objectProto;
+  proto.props.set("constructor", ctor);
+  set_attrs(proto, "constructor", true, false, true);
+  const names: string[] = [
+    "toString", "toFixed", "toPrecision", "toExponential", "valueOf", "toLocaleString",
+  ];
+  let i = 0;
+  while (i < names.length) {
+    def(rt, proto, names[i], "Number.prototype." + names[i]);
+    i = i + 1;
+  }
+  return proto;
+}
+
+fn install_boolean_proto(rt: any, ctor: any): HObj {
+  const proto = new_object(rt.heap);
+  proto.proto = rt.heap.objectProto;
+  proto.props.set("constructor", ctor);
+  set_attrs(proto, "constructor", true, false, true);
+  def(rt, proto, "toString", "Boolean.prototype.toString");
+  def(rt, proto, "valueOf", "Boolean.prototype.valueOf");
+  return proto;
+}
+
 export fn install_globals(rt: any): void {
   const g = rt.globals as HObj;
   const globalObj = new_object(rt.heap);
@@ -240,6 +290,8 @@ export fn install_globals(rt: any): void {
   def(rt, string, "fromCharCode", "String.fromCharCode");
   def(rt, string, "fromCodePoint", "String.fromCodePoint");
   g.props.set("String", string);
+  def_hidden(rt, string, "prototype", install_string_proto(rt, string));
+  rt.heap.stringProto = string.props.get("prototype");
   globalObj.props.set("String", string);
 
   const number = rt.heap.alloc("native");
@@ -259,11 +311,15 @@ export fn install_globals(rt: any): void {
   def_value(rt, number, "NEGATIVE_INFINITY", -1 / 0);
   def_value(rt, number, "NaN", 0 / 0);
   g.props.set("Number", number);
+  def_hidden(rt, number, "prototype", install_number_proto(rt, number));
+  rt.heap.numberProto = number.props.get("prototype");
   globalObj.props.set("Number", number);
 
   const boolean = rt.heap.alloc("native");
   boolean.name = "Boolean";
   g.props.set("Boolean", boolean);
+  def_hidden(rt, boolean, "prototype", install_boolean_proto(rt, boolean));
+  rt.heap.booleanProto = boolean.props.get("prototype");
   globalObj.props.set("Boolean", boolean);
 
   const kinds: string[] = ["Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "InternalError"];
@@ -695,9 +751,54 @@ export fn parse_float(text: string): number {
 
 // An array method's receiver is any array-like: a real array, an object with a `length` and indexed
 // properties, or a string. These helpers are the one place that reads and writes such a receiver.
+// The prototype object a primitive's properties are read through.
+fn primitive_proto(rt: any, v: any): any {
+  if (is_str(v)) {
+    return rt.heap.stringProto;
+  }
+  if (is_num(v)) {
+    return rt.heap.numberProto;
+  }
+  if (is_bool(v)) {
+    return rt.heap.booleanProto;
+  }
+  return null;
+}
+
 fn receiver(rt: any, v: any, method: string): any {
   if (is_nullish(v)) {
     fail(rt, "TypeError", "Array.prototype." + method + " called on null or undefined");
+  }
+  if (v is HObj) {
+    return v;
+  }
+  // A primitive is boxed the way the reference's ToObject boxes it: a wrapper with the primitive's
+  // prototype, carrying a string's length and indices as own properties.
+  const o = new_object(rt.heap);
+  o.proto = primitive_proto(rt, v);
+  o.props.set("$prim", v);
+  set_attrs(o, "$prim", true, false, false);
+  if (is_str(v)) {
+    const s = v;
+    o.props.set("length", s.length);
+    set_attrs(o, "length", false, false, false);
+    let i = 0;
+    while (i < s.length) {
+      o.props.set(String(i), s[i]);
+      set_attrs(o, String(i), false, true, false);
+      i = i + 1;
+    }
+  }
+  return o;
+}
+
+// The primitive a boxed receiver wraps, or the value itself.
+fn prim_value(v: any): any {
+  if (v is HObj) {
+    const o = v as HObj;
+    if (o.props.has("$prim")) {
+      return o.props.get("$prim");
+    }
   }
   return v;
 }
@@ -741,6 +842,10 @@ fn length_of(rt: any, v: any): number {
     const s = v;
     return s.length;
   }
+  const pp = primitive_proto(rt, v);
+  if (pp is HObj) {
+    return to_length(rt.heap, obj_get(pp, "length"));
+  }
   return 0;
 }
 
@@ -770,6 +875,10 @@ fn get_el(rt: any, v: any, i: number): any {
     }
     return undefined;
   }
+  const pp = primitive_proto(rt, v);
+  if (pp is HObj) {
+    return obj_get(pp, String(i));
+  }
   return undefined;
 }
 
@@ -790,6 +899,12 @@ fn set_el(rt: any, v: any, i: number, value: any): void {
     }
     o.items[i] = value;
     return;
+  }
+  if (has_attr(o, String(i)) && !attr_of(o, String(i), "writable")) {
+    fail(rt, "TypeError", "Cannot assign to read only property '" + String(i) + "'");
+  }
+  if (!own_property(rt, o, String(i)) && !o.extensible) {
+    fail(rt, "TypeError", "Cannot add property " + String(i) + ", object is not extensible");
   }
   o.props.set(String(i), value);
 }
@@ -821,6 +936,9 @@ fn set_length(rt: any, v: any, n: number): void {
     }
     return;
   }
+  if (has_attr(o, "length") && !attr_of(o, "length", "writable")) {
+    fail(rt, "TypeError", "Cannot assign to read only property 'length'");
+  }
   o.props.set("length", n);
 }
 
@@ -835,6 +953,10 @@ fn has_el(rt: any, v: any, i: number): boolean {
   if (is_str(v)) {
     const s = v;
     return i >= 0 && i < s.length;
+  }
+  const pp = primitive_proto(rt, v);
+  if (pp is HObj) {
+    return obj_has(pp, String(i));
   }
   return false;
 }
@@ -1247,6 +1369,9 @@ fn delete_el(rt: any, v: any, i: number): void {
       o.items[i] = undefined;
     }
     return;
+  }
+  if (has_attr(o, String(i)) && !attr_of(o, String(i), "configurable")) {
+    fail(rt, "TypeError", "Cannot delete property '" + String(i) + "'");
   }
   o.props.delete(String(i));
 }
@@ -1737,6 +1862,9 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
         return ap;
       }
       return null;
+    }
+    if (is_str(src) || is_num(src) || is_bool(src)) {
+      return primitive_proto(rt, src);
     }
     return null;
   }
@@ -2513,7 +2641,8 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
   }
 
   // ---- String.prototype ----
-  const s = is_str(thisVal) ? thisVal : to_string(rt.heap, thisVal);
+  const stv = prim_value(thisVal);
+  const s = is_str(stv) ? stv : to_string(rt.heap, stv);
   if (name == "String.prototype.toString" || name == "String.prototype.valueOf"
     || name == "String.prototype.normalize") {
     return s;
@@ -2776,10 +2905,10 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
 
   // ---- Number.prototype ----
   if (name == "Number.prototype.valueOf") {
-    return to_number(rt.heap, thisVal);
+    return to_number(rt.heap, prim_value(thisVal));
   }
   if (name == "Number.prototype.toString") {
-    const x = to_number(rt.heap, thisVal);
+    const x = to_number(rt.heap, prim_value(thisVal));
     const radix = args.length > 0 && args[0] !== undefined ? to_number(rt.heap, args[0]) : 10;
     if (radix == 10) {
       return to_string(rt.heap, x);
@@ -2841,7 +2970,10 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
     return to_string(rt.heap, to_number(rt.heap, thisVal));
   }
   if (name == "Boolean.prototype.toString") {
-    return truthy(thisVal) ? "true" : "false";
+    return truthy(prim_value(thisVal)) ? "true" : "false";
+  }
+  if (name == "Boolean.prototype.valueOf") {
+    return truthy(prim_value(thisVal));
   }
   if (name == "Error.prototype.toString") {
     if (thisVal is HObj) {

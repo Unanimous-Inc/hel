@@ -260,21 +260,21 @@ The table below is `script/test262-table.sh` run against the tree at its 24 Dec 
 per run with a 180 s cap, each judged by its own frontmatter (negative tests must fail in the phase
 and with the error type they name). Areas below are the top two path segments; the per-directory
 rows, with failure reasons, come from `bin/hel test262 test262/cases/<dir>`. The Array row was
-re-measured on 27 Dec on the current tree at 1-minute load 7–9 (printed before and after each run):
-pop 11/19, join 11/16, reverse 7/12, concat 6/14, isArray 20/23, forEach 94/176, filter 117/213,
-reduce 114/247, map 110/188 and slice 41/46 (both complete inside the cap). The Object row was
+re-measured on 28 Dec on the primitive-prototype tree at 1-minute load 22–23: pop 14/19,
+join 11/16, reverse 8/12, concat 7/14, isArray 20/23, forEach 99/176, filter 125/213,
+reduce 118/247, map 115/188 and slice 41/46 (both complete inside the cap). The Object row was
 re-measured on 28 Dec on the descriptor tree at 1-minute load 7–9: assign 6/18, entries 6/11,
 is 13/14, keys 39/49, values 6/11. The other rows are the 24 Dec baseline.
 
 | area | pass | total | share |
 |---|---:|---:|---:|
-| built-ins/Array | 531 | 954 | 55.7% |
+| built-ins/Array | 558 | 954 | 58.5% |
 | built-ins/Math | 63 | 75 | 84.0% |
 | built-ins/Object | 70 | 103 | 68.0% |
 | built-ins/String | 136 | 401 | 33.9% |
 | language/expressions | 250 | 316 | 79.1% |
 | language/statements | 195 | 321 | 60.7% |
-| **total** | **1245** | **2170** | **57.4%** |
+| **total** | **1272** | **2170** | **58.6%** |
 
 Two of the 62 selected directories are not in that total: `built-ins/Array/prototype/indexOf` and
 `built-ins/Array/prototype/push` each hit the 180 s cap without printing a total. The per-area table
@@ -315,7 +315,12 @@ and accept any array-like receiver — an object with a `length` and indexed pro
 so `Array.prototype.slice.call(arrayLike)` works. `Object.prototype` is the root of the chain
 (`hasOwnProperty`, `toString`, `valueOf`, `isPrototypeOf`, `propertyIsEnumerable`,
 `toLocaleString`); objects, arrays, errors, `Math` and `JSON` inherit it, and `Object.create(null)`
-has no prototype. `delete` removes an own property and answers the reference's boolean: an array
+has no prototype. `String.prototype`, `Number.prototype` and `Boolean.prototype` are real objects
+carrying their methods (non-enumerable, writable, configurable) and a `constructor` link, with
+`Object.prototype` above them; a primitive reads properties through its prototype, so
+`"abc".charAt`, `Object.getPrototypeOf("abc")` and a property or getter added to `String.prototype`
+all work, and an array method called on a primitive (`Array.prototype.filter.call(false, cb)`) sees
+the `length` and indices its prototype defines. `delete` removes an own property and answers the reference's boolean: an array
 index clears the slot (a hole reads as `undefined`), an array's `length` and a string's index or
 `length` cannot be deleted, an inherited property is left alone, a declared name answers `false`,
 and a null or undefined receiver throws `TypeError`.

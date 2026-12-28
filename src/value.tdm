@@ -82,6 +82,9 @@ export class Heap {
   cells: any[] = [];
   next: number = 1;
   objectProto: any = null;
+  stringProto: any = null;
+  numberProto: any = null;
+  booleanProto: any = null;
 
   alloc(brand: string): HObj {
     const o = new HObj();

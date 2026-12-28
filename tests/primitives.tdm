@@ -1,0 +1,56 @@
+// Primitive prototypes: String.prototype, Number.prototype and Boolean.prototype are real objects
+// carrying their methods, primitives read properties through them, and array methods see the
+// length and indices a primitive's prototype defines.
+import { make, execute } from "../src/index.tdm";
+
+fn check(source: string, expected: string, label: string): void {
+  const r = execute(make(new Map()), source);
+  assert(r.get("ok") === true, label + " ran: " + String(r.get("error")));
+  assert(r.get("value") === expected, label + ": " + String(r.get("value")));
+}
+
+fn fails(source: string, kind: string, label: string): void {
+  const r = execute(make(new Map()), source);
+  assert(r.get("ok") === false, label + " must fail");
+  assert(r.get("error").get("kind") === kind, label + " fails as " + kind + ": " + String(r.get("error").get("kind")));
+}
+
+// The prototype objects and their links.
+check("return [typeof String.prototype, typeof Number.prototype, typeof Boolean.prototype, typeof Object.prototype];", "[\"object\",\"object\",\"object\",\"object\"]", "the primitive prototypes are objects");
+check("return [String.prototype.constructor === String, Number.prototype.constructor === Number, Boolean.prototype.constructor === Boolean];", "[true,true,true]", "each prototype links back to its constructor");
+check("return [Object.getPrototypeOf(String.prototype) === Object.prototype, Object.getPrototypeOf(Number.prototype) === Object.prototype, Object.getPrototypeOf(Boolean.prototype) === Object.prototype];", "[true,true,true]", "the primitive prototypes sit above Object.prototype");
+check("return [Object.getPrototypeOf(\"abc\") === String.prototype, Object.getPrototypeOf(5) === Number.prototype, Object.getPrototypeOf(true) === Boolean.prototype];", "[true,true,true]", "Object.getPrototypeOf answers a primitive's prototype");
+check("return [\"abc\".constructor === String, (5).constructor === Number, true.constructor === Boolean];", "[true,true,true]", "a primitive's constructor comes from its prototype");
+
+// Methods live on the prototypes, non-enumerable and writable.
+check("return [typeof String.prototype.charAt, \"abc\".charAt(1), String.prototype.charAt.call(\"abc\", 1), String.prototype.charCodeAt.call(\"ABC\", 0)];", "[\"function\",\"b\",\"b\",65]", "String.prototype carries the string methods");
+check("return [(5).toFixed(2), Number.prototype.toString.call(255, 16), (5).toString(2), (5).valueOf()];", "[\"5.00\",\"ff\",\"101\",5]", "Number.prototype carries the number methods");
+check("return [Boolean.prototype.toString.call(true), Boolean.prototype.valueOf.call(false), true.toString()];", "[\"true\",false,\"true\"]", "Boolean.prototype carries its methods");
+check("return [Object.keys(String.prototype).length, Object.keys(Number.prototype).length, Object.keys(Boolean.prototype).length];", "[0,0,0]", "built-in prototype methods are non-enumerable");
+check("var d = Object.getOwnPropertyDescriptor(String.prototype, \"charAt\"); return [d.enumerable, d.writable, d.configurable, typeof d.value];", "[false,true,true,\"function\"]", "a string method is writable, non-enumerable and configurable");
+check("return [\"abc\".hasOwnProperty(\"charAt\"), \"abc\".hasOwnProperty(\"length\"), \"abc\".hasOwnProperty(\"0\"), (5).hasOwnProperty(\"toFixed\")];", "[false,true,true,false]", "a primitive's methods are inherited, its length and index own");
+check("return [\"abc\".propertyIsEnumerable(\"0\"), \"abc\".propertyIsEnumerable(\"length\"), \"abc\".propertyIsEnumerable(\"charAt\")];", "[true,false,false]", "propertyIsEnumerable on a string");
+check("return [String.prototype.valueOf.call(\"x\"), String.prototype.toString.call(\"x\")];", "[\"x\",\"x\"]", "String.prototype valueOf and toString answer the string");
+check("return [\"abc\".length, String.prototype.length];", "[3,0]", "String.prototype is the empty string");
+
+// A primitive reads through the prototype chain: inherited data, getters and Object.prototype.
+check("String.prototype.tag = \"T\"; var r = \"abc\".tag; delete String.prototype.tag; return r;", "\"T\"", "a string reads an inherited data property");
+check("Object.defineProperty(String.prototype, \"g\", {get: function () { return this.length; }, configurable: true}); var r = \"abcd\".g; delete String.prototype.g; return r;", "4", "a getter on String.prototype sees the primitive as this");
+check("return [typeof \"abc\".hasOwnProperty, \"abc\".hasOwnProperty(\"length\"), (5).toString === Number.prototype.toString];", "[\"function\",true,true]", "Object.prototype methods and prototype methods come through the same chain");
+check("return [\"abc\".toUpperCase(), \"abc\".slice(1), \"abc\".indexOf(\"b\"), \"abc\".split(\"\")];", "[\"ABC\",\"bc\",1,[\"a\",\"b\",\"c\"]]", "string methods still work through the prototype");
+check("return [(1.2345).toFixed(2), (255).toString(16), Number.isInteger(1.5), Math.round(1.5)];", "[\"1.23\",\"ff\",false,2]", "number methods still work through the prototype");
+check("return [Boolean(0), Boolean(\"x\"), typeof Boolean];", "[false,true,\"function\"]", "the Boolean constructor still converts");
+check("return [String(12), String.fromCharCode(65), String.fromCodePoint(66)];", "[\"12\",\"A\",\"B\"]", "the String constructor and statics still work");
+
+// Array methods see the length and indices a primitive's prototype defines.
+check("Boolean.prototype[0] = true; Boolean.prototype.length = 1; var a = Array.prototype.filter.call(false, function (v) { return v; }); return [a.length, a[0]];", "[1,true]", "filter reads an index and a length off Boolean.prototype");
+check("Boolean.prototype[0] = 7; Boolean.prototype.length = 1; var seen = []; Array.prototype.forEach.call(true, function (v) { seen.push(v); }); return seen;", "[7]", "forEach reads an index off Boolean.prototype");
+check("Boolean.prototype[0] = 2; Boolean.prototype.length = 1; return Array.prototype.reduce.call(false, function (a, b) { return a + b; }, 1);", "3", "reduce reads an index off Boolean.prototype");
+check("Boolean.prototype[0] = 5; Boolean.prototype.length = 1; return Array.prototype.indexOf.call(false, 5);", "0", "indexOf reads an index off Boolean.prototype");
+check("Number.prototype.length = 2; Object.defineProperty(Number.prototype, \"0\", {value: 4, configurable: true}); var a = Array.prototype.filter.call(1, function (v) { return true; }); return [a.length, a[0]];", "[1,4]", "an array method reads a number's prototype");
+
+// The receiver is boxed: the callback sees a wrapper with the primitive's prototype.
+check("Boolean.prototype[0] = true; Boolean.prototype.length = 1; var a = Array.prototype.filter.call(false, function (v, i, obj) { return obj instanceof Boolean; }); return [a.length, a[0]];", "[1,true]", "filter boxes a boolean receiver for its callback");
+check("return Array.prototype.map.call(\"ab\", function (v, i, obj) { return typeof obj; });", "[\"object\",\"object\"]", "map boxes a string receiver for its callback");
+check("Boolean.prototype[0] = 1; Boolean.prototype.length = 1; var r = null; Array.prototype.forEach.call(false, function (v, i, obj) { r = [typeof obj, obj instanceof Boolean, obj.valueOf(), v]; }); return r;", "[\"object\",true,false,1]", "forEach boxes a boolean receiver and its valueOf answers false");
+check("return Array.prototype.slice.call(\"abcd\", 1).join(\"\");", "\"bcd\"", "slice over a boxed string");
