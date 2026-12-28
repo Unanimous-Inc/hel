@@ -1628,18 +1628,58 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
   if (name == "Object.getOwnPropertyDescriptor") {
     const src = arg(args, 0);
     const key = to_string(rt.heap, arg(args, 1));
-    if (src is HObj) {
-      const o = src as HObj;
-      if (o.props.has(key)) {
+    if (is_nullish(src)) {
+      fail(rt, "TypeError", "Cannot convert undefined or null to object");
+    }
+    if (is_str(src)) {
+      const s = src;
+      if (key == "length") {
         const d = new_object(rt.heap);
-        d.props.set("value", o.props.get(key));
-        d.props.set("writable", true);
-        d.props.set("enumerable", true);
-        d.props.set("configurable", true);
+        d.props.set("value", s.length);
+        d.props.set("writable", false);
+        d.props.set("enumerable", false);
+        d.props.set("configurable", false);
         return d;
       }
+      if (is_index_key(key) && Number(key) < s.length) {
+        const d = new_object(rt.heap);
+        d.props.set("value", s[Number(key)]);
+        d.props.set("writable", false);
+        d.props.set("enumerable", true);
+        d.props.set("configurable", false);
+        return d;
+      }
+      return undefined;
     }
-    return undefined;
+    if (!(src is HObj)) {
+      return undefined;
+    }
+    const o = src as HObj;
+    if (o.brand == "array" && key == "length") {
+      const d = new_object(rt.heap);
+      d.props.set("value", o.items.length);
+      d.props.set("writable", attr_of(o, "length", "writable"));
+      d.props.set("enumerable", false);
+      d.props.set("configurable", false);
+      return d;
+    }
+    if (!own_property(rt, o, key)) {
+      return undefined;
+    }
+    const d = new_object(rt.heap);
+    if (o.accessors != null && o.accessors.has(key)) {
+      const acc = o.accessors.get(key);
+      d.props.set("get", acc.get("get"));
+      d.props.set("set", acc.get("set"));
+      d.props.set("enumerable", attr_of(o, key, "enumerable"));
+      d.props.set("configurable", attr_of(o, key, "configurable"));
+      return d;
+    }
+    d.props.set("value", data_value(rt, o, key));
+    d.props.set("writable", attr_of(o, key, "writable"));
+    d.props.set("enumerable", attr_of(o, key, "enumerable"));
+    d.props.set("configurable", attr_of(o, key, "configurable"));
+    return d;
   }
   if (name == "Object.fromEntries") {
     const src = arg(args, 0);
