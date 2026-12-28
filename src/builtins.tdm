@@ -772,8 +772,12 @@ fn receiver(rt: any, v: any, method: string): any {
   if (v is HObj) {
     return v;
   }
-  // A primitive is boxed the way the reference's ToObject boxes it: a wrapper with the primitive's
-  // prototype, carrying a string's length and indices as own properties.
+  return box_primitive(rt, v);
+}
+
+// A primitive boxed the way the reference's ToObject boxes it: a wrapper with the primitive's
+// prototype, carrying a string's length and indices as own properties.
+export fn box_primitive(rt: any, v: any): HObj {
   const o = new_object(rt.heap);
   o.proto = primitive_proto(rt, v);
   o.props.set("$prim", v);
