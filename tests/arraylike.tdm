@@ -34,3 +34,8 @@ check("return [Boolean(true), Number(\"5\"), String(12)];", "[true,5,\"12\"]", "
 // A function as an array-like: its length is its parameter count.
 check("function f(a, b, c) {} return [f.length, (function () {}).length];", "[3,0]", "a function's length is its parameter count");
 check("var f = function (a, b) { return a + b; }; f[0] = 11; f[1] = 9; var r = Array.prototype.filter.call(f, function (v, i, obj) { return obj instanceof Function; }); return [r, f.length];", "[[11,9],2]", "filter over a function object reads its indices");
+
+// A wrapper converts, tags and serializes as its primitive.
+check("return [JSON.stringify(new Number(5)), JSON.stringify(new Boolean(true)), JSON.stringify(new String(\"ab\"))];", "[\"5\",\"true\",\"\\\"ab\\\"\"]", "JSON.stringify writes a wrapper as its primitive");
+check("return [Object.prototype.toString.call(new Number(5)), Object.prototype.toString.call(new Boolean(false)), Object.prototype.toString.call(new String(\"ab\"))];", "[\"[object Number]\",\"[object Boolean]\",\"[object String]\"]", "Object.prototype.toString tags a wrapper by its primitive");
+check("return [String(new Number(5)), \"x\" + new Number(5), Number(new String(\"12\"))];", "[\"5\",\"x5\",12]", "a wrapper coerces to its primitive");
