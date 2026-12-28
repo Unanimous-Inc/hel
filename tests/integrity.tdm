@@ -1,0 +1,76 @@
+// Object integrity: preventExtensions, seal and freeze, their is* predicates, and `delete`
+// honouring the configurable attribute (including dropping an accessor).
+import { make, execute } from "../src/index.tdm";
+
+fn check(source: string, expected: string, label: string): void {
+  const r = execute(make(new Map()), source);
+  assert(r.get("ok") === true, label + " ran: " + String(r.get("error")));
+  assert(r.get("value") === expected, label + ": " + String(r.get("value")));
+}
+
+fn fails(source: string, kind: string, label: string): void {
+  const r = execute(make(new Map()), source);
+  assert(r.get("ok") === false, label + " must fail");
+  assert(r.get("error").get("kind") === kind, label + " fails as " + kind + ": " + String(r.get("error").get("kind")));
+}
+
+// isExtensible and preventExtensions.
+check("var o = {}; var a = []; return [Object.isExtensible(o), Object.isExtensible(a), Object.isExtensible(Object.preventExtensions({}))];", "[true,true,false]", "objects and arrays start extensible");
+check("var o = {}; return Object.preventExtensions(o) === o;", "true", "preventExtensions returns the object");
+check("var o = Object.preventExtensions({a: 1}); o.b = 2; return [o.b, \"b\" in o, Object.keys(o)];", "[null,false,[\"a\"]]", "a sloppy add to a non-extensible object is ignored");
+fails("\"use strict\"; var o = Object.preventExtensions({a: 1}); o.b = 2; return o.b;", "TypeError", "a strict add to a non-extensible object throws");
+check("var o = Object.preventExtensions({a: 1}); o.a = 5; return o.a;", "5", "a non-extensible object still updates existing properties");
+fails("var o = Object.preventExtensions({}); Object.defineProperty(o, \"x\", {value: 1});", "TypeError", "defineProperty cannot add to a non-extensible object");
+check("var o = Object.preventExtensions({x: 1}); Object.defineProperty(o, \"x\", {value: 2}); return o.x;", "2", "defineProperty still redefines an existing property of a non-extensible object");
+fails("var o = Object.preventExtensions([1]); Object.defineProperty(o, \"1\", {value: 2});", "TypeError", "defineProperty cannot add an array index to a non-extensible array");
+
+// seal.
+check("var o = {a: 1}; Object.seal(o); var d = Object.getOwnPropertyDescriptor(o, \"a\"); return [d.writable, d.enumerable, d.configurable, Object.isSealed(o), delete o.a, o.a];", "[true,true,false,true,false,1]", "seal makes every property non-configurable but leaves writable");
+check("var o = Object.seal({a: 1}); o.b = 2; return [o.b, Object.keys(o)];", "[null,[\"a\"]]", "a sealed object refuses a new property");
+check("var o = Object.seal({a: 1}); o.a = 5; return o.a;", "5", "a sealed object still writes its properties");
+check("return [Object.isSealed({}), Object.isSealed(Object.seal({})), Object.isSealed(Object.preventExtensions({}))];", "[false,true,true]", "isSealed is true only for a sealed or empty non-extensible object");
+check("var o = Object.preventExtensions({a: 1}); return Object.isSealed(o);", "false", "a configurable property keeps an object unsealed");
+check("var o = {a: 1}; Object.seal(o); o.b = 2; return [Object.keys(o), Object.isSealed(o)];", "[[\"a\"],true]", "a refused add leaves the object sealed");
+check("var o = {a: 1}; Object.seal(o); var d = Object.getOwnPropertyDescriptor(o, \"a\"); return [d.writable, d.configurable];", "[true,false]", "a sealed property reports writable and non-configurable");
+check("var o = {a: 1}; Object.seal(o); return [delete o.a, o.a];", "[false,1]", "a sealed property cannot be deleted");
+
+// freeze.
+check("var o = {a: 1}; Object.freeze(o); o.a = 5; return [o.a, Object.isFrozen(o), Object.isSealed(o), delete o.a, o.a];", "[1,true,true,false,1]", "freeze makes every property read-only");
+fails("\"use strict\"; var o = Object.freeze({a: 1}); o.a = 5; return o.a;", "TypeError", "a strict write to a frozen property throws");
+fails("\"use strict\"; var o = Object.freeze({a: 1}); o.b = 2; return 1;", "TypeError", "a strict add to a frozen object throws");
+check("var o = {}; return Object.freeze(o) === o && Object.seal(o) === o;", "true", "freeze and seal return the object");
+check("return [Object.isFrozen({}), Object.isFrozen(Object.freeze({})), Object.isFrozen(Object.seal({})), Object.isFrozen(Object.preventExtensions({}))];", "[false,true,true,true]", "isFrozen is true only for a frozen or empty non-extensible object");
+check("var o = {a: 1}; Object.freeze(o); var d = Object.getOwnPropertyDescriptor(o, \"a\"); return [d.value, d.writable, d.enumerable, d.configurable];", "[1,false,true,false]", "a frozen property reports non-writable and non-configurable");
+check("var o = {a: 1}; Object.defineProperty(o, \"a\", {value: 1, writable: false, configurable: false}); return [Object.isFrozen(o), Object.isSealed(o), Object.isExtensible(o)];", "[false,false,true]", "non-writable properties alone do not make an object frozen");
+check("var o = Object.freeze({}); return [Object.isFrozen(o), Object.isSealed(o), Object.isExtensible(o)];", "[true,true,false]", "an empty frozen object is frozen and sealed but not extensible");
+check("var o = Object.freeze({a: {x: 1}}); o.a.x = 2; return [o.a.x, Object.isFrozen(o.a)];", "[2,false]", "freeze is shallow");
+check("var o = Object.freeze({a: 1, b: 2}); return [Object.keys(o), Object.values(o), JSON.stringify(o)];", "[[\"a\",\"b\"],[1,2],\"{\\\"a\\\":1,\\\"b\\\":2}\"]", "a frozen object still enumerates and stringifies");
+fails("var o = Object.freeze({}); Object.defineProperty(o, \"x\", {value: 1}); return 1;", "TypeError", "defineProperty cannot add to a frozen object");
+check("var o = Object.freeze({x: 1}); Object.defineProperty(o, \"x\", {value: 1}); return o.x;", "1", "defineProperty redefining a frozen property with the same value succeeds");
+fails("var o = Object.freeze({a: 1}); Object.assign(o, {a: 2}); return o.a;", "TypeError", "Object.assign onto a frozen object throws");
+fails("var o = Object.preventExtensions({a: 1}); Object.assign(o, {b: 2}); return 1;", "TypeError", "Object.assign adding to a non-extensible object throws");
+
+// Freeze and seal on accessors.
+check("var o = {}; Object.defineProperty(o, \"x\", {get: function () { return 1; }}); Object.freeze(o); return [Object.isFrozen(o), o.x, delete o.x];", "[true,1,false]", "freeze keeps an accessor readable and non-deletable");
+check("var o = {}; Object.defineProperty(o, \"x\", {get: function () { return 1; }, configurable: true}); Object.seal(o); return Object.isFrozen(o);", "true", "an accessor has no writable attribute, so a sealed accessor is frozen");
+check("var o = {}; Object.defineProperty(o, \"x\", {get: function () { return 2; }, enumerable: true, configurable: true}); Object.freeze(o); return [o.x, Object.keys(o)];", "[2,[\"x\"]]", "a frozen enumerable accessor still lists");
+
+// Arrays.
+check("var a = [1, 2]; Object.freeze(a); a[0] = 9; return [a[0], Object.isFrozen(a), delete a[0], a.length];", "[1,true,false,2]", "freeze makes an array's elements read-only");
+fails("\"use strict\"; var a = Object.freeze([1]); a.push(2); return a.length;", "TypeError", "push onto a frozen array throws");
+check("var a = Object.freeze([1, 2]); a.length = 1; return a.length;", "2", "a frozen array's length is read-only");
+check("var a = Object.freeze([1]); var t = Object.getOwnPropertyDescriptor(a, \"length\"); return [t.writable, t.configurable];", "[false,false]", "a frozen array's length descriptor is non-writable and non-configurable");
+check("var a = [1, 2]; Object.seal(a); return [Object.isSealed(a), Object.isFrozen(a), Object.isExtensible(a)];", "[true,false,false]", "seal leaves an array writable but non-extensible");
+check("var a = [1]; Object.seal(a); a[0] = 9; return [a[0], Object.isFrozen(a), delete a[0]];", "[9,false,false]", "a sealed array writes but does not delete");
+
+// Non-objects.
+check("return [Object.isFrozen(1), Object.isFrozen(\"a\"), Object.isSealed(1), Object.isExtensible(1), Object.isFrozen(null), Object.isExtensible(null)];", "[true,true,true,false,true,false]", "the integrity predicates treat a primitive as already frozen, sealed and non-extensible");
+check("var n = 5; return [Object.preventExtensions(n), Object.seal(n), Object.freeze(n)];", "[5,5,5]", "the three mutators return a primitive unchanged");
+
+// delete honours the configurable attribute and drops an accessor.
+check("var o = {}; Object.defineProperty(o, \"x\", {value: 1}); return [delete o.x, o.x, o.hasOwnProperty(\"x\")];", "[false,1,true]", "delete refuses a non-configurable property");
+check("var o = {}; Object.defineProperty(o, \"x\", {value: 1, enumerable: true}); return [delete o.x, Object.keys(o)];", "[false,[\"x\"]]", "a refused delete keeps the property enumerable");
+check("var o = {}; Object.defineProperty(o, \"x\", {value: 1, configurable: true}); var d = delete o.x; return [d, \"x\" in o];", "[true,false]", "delete removes a configurable property");
+check("var o = {}; Object.defineProperty(o, \"x\", {get: function () { return 1; }, configurable: true}); var d = delete o.x; return [d, o.hasOwnProperty(\"x\"), \"x\" in o, o.x];", "[true,false,false,null]", "delete removes a configurable accessor");
+check("var o = {}; Object.defineProperty(o, \"x\", {get: function () { return 1; }}); return [delete o.x, o.x, o.hasOwnProperty(\"x\")];", "[false,1,true]", "delete refuses a non-configurable accessor");
+check("var a = [1, 2]; Object.freeze(a); return [delete a[0], a[0], a.hasOwnProperty(\"0\")];", "[false,1,true]", "delete refuses a frozen array index");
