@@ -1488,12 +1488,11 @@ fn in_object(rt: Rt, key: any, obj: any): boolean {
     const o = obj as HObj;
     if (o.brand == "array") {
       if (is_index_key(k)) {
-        if (Number(k) < o.items.length) {
-          return !is_hole(o, Number(k));
+        // A hole is not a property, so `in` looks on to the prototype chain.
+        if (Number(k) < o.items.length && !is_hole(o, Number(k))) {
+          return true;
         }
-        return o.accessors != null && o.accessors.has(k);
-      }
-      if (k == "length") {
+      } else if (k == "length") {
         return true;
       }
     }
