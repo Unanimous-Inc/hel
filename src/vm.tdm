@@ -7,7 +7,8 @@
 import {
   HObj, Heap, JsThrow, new_object, new_array, new_env, make_error, is_callable, is_nullish, is_num,
   is_str, is_bool, truthy, to_number, to_string, js_typeof, strict_eq, same_value, same_value_zero,
-  loose_eq, to_int32, to_uint32, valid_array_length, export_value, import_value, set_attr,
+  loose_eq, to_int32, to_uint32, valid_array_length, export_value, import_value, set_attr, attr_of,
+  has_attr,
 } from "./value.tdm";
 import { Prog, Fn } from "./compile.tdm";
 import * as op from "./opcodes.tdm";
