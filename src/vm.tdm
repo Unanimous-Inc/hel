@@ -175,8 +175,26 @@ export fn get_prop(rt: Rt, obj: any, key: string): any {
       }
       if (is_index_key(key)) {
         const i = Number(key);
-        if (i < o.items.length) {
+        if (i < o.items.length && !is_hole(o, i)) {
           return o.items[i];
+        }
+        // A hole is not a property: the prototype chain may still answer.
+        let p: any = o.proto;
+        if (p == null) {
+          p = array_proto(rt);
+        }
+        while (p is HObj) {
+          const po = p as HObj;
+          if (po.brand == "array" && i < po.items.length && !is_hole(po, i)) {
+            return po.items[i];
+          }
+          if (po.accessors != null && po.accessors.has(key)) {
+            return call_getter(rt, po.accessors.get(key), obj);
+          }
+          if (po.props.has(key)) {
+            return po.props.get(key);
+          }
+          p = po.proto;
         }
         return undefined;
       }
@@ -519,7 +537,7 @@ export fn get_index(rt: Rt, obj: any, key: any): any {
     if (obj is HObj) {
       const o = obj as HObj;
       if (o.brand == "array") {
-        if (n >= 0 && n < o.items.length) {
+        if (n >= 0 && n < o.items.length && !is_hole(o, n)) {
           return o.items[n];
         }
         return get_prop(rt, obj, to_string(rt.heap, key));
@@ -1488,12 +1506,11 @@ fn in_object(rt: Rt, key: any, obj: any): boolean {
     const o = obj as HObj;
     if (o.brand == "array") {
       if (is_index_key(k)) {
-        if (Number(k) < o.items.length) {
-          return !is_hole(o, Number(k));
+        // A hole is not a property, so `in` looks on to the prototype chain.
+        if (Number(k) < o.items.length && !is_hole(o, Number(k))) {
+          return true;
         }
-        return o.accessors != null && o.accessors.has(k);
-      }
-      if (k == "length") {
+      } else if (k == "length") {
         return true;
       }
     }
@@ -1509,6 +1526,9 @@ fn in_object(rt: Rt, key: any, obj: any): boolean {
     }
     while (p is HObj) {
       const po = p as HObj;
+      if (po.brand == "array" && is_index_key(k) && Number(k) < po.items.length && !is_hole(po, Number(k))) {
+        return true;
+      }
       if (po.accessors != null && po.accessors.has(k)) {
         return true;
       }

@@ -769,6 +769,14 @@ fn primitive_proto(rt: any, v: any): any {
   return null;
 }
 
+// An array method's callback must be callable even when there is nothing to visit: the reference
+// throws TypeError before it looks at the array.
+fn need_callable(rt: any, cb: any, method: string): void {
+  if (!is_callable(cb)) {
+    fail(rt, "TypeError", method + " callback is not a function");
+  }
+}
+
 fn receiver(rt: any, v: any, method: string): any {
   if (is_nullish(v)) {
     fail(rt, "TypeError", "Array.prototype." + method + " called on null or undefined");
@@ -881,14 +889,63 @@ fn array_create_len(rt: any, n: number): void {
   }
 }
 
+// A numbered property an array does not own but inherits (Array.prototype[4]): a hole is not a
+// property, so HasProperty walks past it to the prototype chain.
+fn proto_has_index(rt: any, o: HObj, i: number): boolean {
+  let p: any = o.proto;
+  if (p == null && o.brand == "array") {
+    p = array_proto(rt);
+  }
+  while (p is HObj) {
+    const po = p as HObj;
+    if (po.brand == "array" && i >= 0 && i < po.items.length && !is_hole(po, i)) {
+      return true;
+    }
+    if (po.accessors != null && po.accessors.has(String(i))) {
+      return true;
+    }
+    if (po.props.has(String(i))) {
+      return true;
+    }
+    p = po.proto;
+  }
+  return false;
+}
+
+fn proto_get_index(rt: any, o: HObj, i: number): any {
+  let p: any = o.proto;
+  if (p == null && o.brand == "array") {
+    p = array_proto(rt);
+  }
+  while (p is HObj) {
+    const po = p as HObj;
+    if (po.brand == "array" && i >= 0 && i < po.items.length && !is_hole(po, i)) {
+      return po.items[i];
+    }
+    if (po.accessors != null && po.accessors.has(String(i))) {
+      const acc = po.accessors.get(String(i));
+      const g = acc.get("get");
+      if (is_callable(g)) {
+        return rt.invoke(rt, g, o, []);
+      }
+      return undefined;
+    }
+    if (po.props.has(String(i))) {
+      return po.props.get(String(i));
+    }
+    p = po.proto;
+  }
+  return undefined;
+}
+
 fn get_el(rt: any, v: any, i: number): any {
   if (v is HObj) {
     const o = v as HObj;
     if (o.brand == "array" || o.brand == "iter") {
-      if (i >= 0 && i < o.items.length) {
+      if (i >= 0 && i < o.items.length && !is_hole(o, i)) {
         return o.items[i];
       }
-      return undefined;
+      return proto_get_index(rt, o, i);
     }
     return obj_get(rt, o, String(i));
   }
@@ -972,10 +1029,10 @@ fn has_el(rt: any, v: any, i: number): boolean {
   if (v is HObj) {
     const o = v as HObj;
     if (o.brand == "array" || o.brand == "iter") {
-      if (i < 0 || i >= o.items.length) {
-        return false;
+      if (i >= 0 && i < o.items.length && !is_hole(o, i)) {
+        return true;
       }
-      return !is_hole(o, i);
+      return proto_has_index(rt, o, i);
     }
     return obj_has(rt, o, String(i));
   }
@@ -1728,6 +1785,9 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
   if (name == "Array.from") {
     const src = arg(args, 0);
     const map = arg(args, 1);
+    if (map !== undefined && !is_callable(map)) {
+      fail(rt, "TypeError", "Array.from mapfn is not a function");
+    }
     const out = new_array(rt.heap);
     if (src is HObj) {
       const o = src as HObj;
@@ -2434,6 +2494,7 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
   if (name == "Array.prototype.map") {
     const recv = receiver(rt, thisVal, "map");
     const cb = arg(args, 0);
+    need_callable(rt, cb, "Array.prototype.map");
     const len = length_of(rt, recv);
     array_create_len(rt, len);
     const out = new_array(rt.heap);
@@ -2452,6 +2513,7 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
   if (name == "Array.prototype.filter") {
     const recv = receiver(rt, thisVal, "filter");
     const cb = arg(args, 0);
+    need_callable(rt, cb, "Array.prototype.filter");
     const len = length_of(rt, recv);
     const out = new_array(rt.heap);
     let i = 0;
@@ -2469,6 +2531,7 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
   if (name == "Array.prototype.forEach") {
     const recv = receiver(rt, thisVal, "forEach");
     const cb = arg(args, 0);
+    need_callable(rt, cb, "Array.prototype.forEach");
     const len = length_of(rt, recv);
     let i = 0;
     while (i < len) {
@@ -2482,6 +2545,7 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
   if (name == "Array.prototype.some" || name == "Array.prototype.every") {
     const recv = receiver(rt, thisVal, "some");
     const cb = arg(args, 0);
+    need_callable(rt, cb, "Array.prototype.some");
     const len = length_of(rt, recv);
     let i = 0;
     while (i < len) {
@@ -2502,6 +2566,7 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
     || name == "Array.prototype.findLast" || name == "Array.prototype.findLastIndex") {
     const recv = receiver(rt, thisVal, "find");
     const cb = arg(args, 0);
+    need_callable(rt, cb, "Array.prototype.find");
     const len = length_of(rt, recv);
     const backwards = name == "Array.prototype.findLast" || name == "Array.prototype.findLastIndex";
     let i = backwards ? len - 1 : 0;
@@ -2523,6 +2588,7 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
   if (name == "Array.prototype.reduce" || name == "Array.prototype.reduceRight") {
     const recv = receiver(rt, thisVal, "reduce");
     const cb = arg(args, 0);
+    need_callable(rt, cb, "Array.prototype.reduce");
     const len = length_of(rt, recv);
     const backwards = name == "Array.prototype.reduceRight";
     let i = backwards ? len - 1 : 0;
@@ -2552,6 +2618,9 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
   if (name == "Array.prototype.sort") {
     const recv = receiver(rt, thisVal, "sort");
     const cmp = arg(args, 0);
+    if (cmp !== undefined && !is_callable(cmp)) {
+      fail(rt, "TypeError", "Array.prototype.sort comparator is not a function");
+    }
     const len = length_of(rt, recv);
     const values: any[] = [];
     let i = 0;
@@ -2610,6 +2679,7 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
   if (name == "Array.prototype.flatMap") {
     const recv = receiver(rt, thisVal, "flatMap");
     const cb = arg(args, 0);
+    need_callable(rt, cb, "Array.prototype.flatMap");
     const len = length_of(rt, recv);
     const out = new_array(rt.heap);
     let i = 0;

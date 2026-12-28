@@ -260,21 +260,21 @@ The table below is `script/test262-table.sh` run against the tree at its 24 Dec 
 per run with a 180 s cap, each judged by its own frontmatter (negative tests must fail in the phase
 and with the error type they name). Areas below are the top two path segments; the per-directory
 rows, with failure reasons, come from `bin/hel test262 test262/cases/<dir>`. The Array row was
-re-measured on 28 Dec on the array-holes tree at 1-minute load 3–4: pop 14/19,
-join 11/16, reverse 8/12, concat 8/14, isArray 20/23, forEach 121/176, filter 151/213,
-reduce 170/247, map 138/188 and slice 42/46 (both complete inside the cap). The Object row was
+re-measured on 28 Dec on the hole-fallthrough tree at 1-minute load 10: pop 18/19,
+join 12/16, reverse 10/12, concat 8/14, isArray 20/23, forEach 128/176, filter 158/213,
+reduce 174/247, map 145/188 and slice 43/46 (both complete inside the cap). The Object row was
 re-measured on 28 Dec on the descriptor tree at 1-minute load 7–9: assign 6/18, entries 6/11,
 is 13/14, keys 39/49, values 6/11. The other rows are the 24 Dec baseline.
 
 | area | pass | total | share |
 |---|---:|---:|---:|
-| built-ins/Array | 683 | 954 | 71.6% |
+| built-ins/Array | 716 | 954 | 75.1% |
 | built-ins/Math | 63 | 75 | 84.0% |
 | built-ins/Object | 70 | 103 | 68.0% |
 | built-ins/String | 136 | 401 | 33.9% |
 | language/expressions | 250 | 316 | 79.1% |
 | language/statements | 195 | 321 | 60.7% |
-| **total** | **1397** | **2170** | **64.4%** |
+| **total** | **1430** | **2170** | **65.9%** |
 
 Two of the 62 selected directories are not in that total: `built-ins/Array/prototype/indexOf` and
 `built-ins/Array/prototype/push` each hit the 180 s cap without printing a total. The per-area table
@@ -287,7 +287,11 @@ array-like receiver — an object with a `length` and indexed properties, or a s
 reference defines them. Properties carry descriptors and accessors, built-in methods are
 non-enumerable, and array holes — an elided literal element, a deleted slot, a slot a growing length
 left — are preserved: they are in the `length` but have no property, the methods skip them and
-`Object.keys` does not list them. What remains: `Symbol.isConcatSpreadable` and `Symbol.species` are
+`Object.keys` does not list them. A hole still reads through the prototype chain, so with
+`Array.prototype[4] = 5` an array with no element 4 answers 5 to `a[4]`, `"4" in a` and the
+methods, and a callback argument that is neither a function nor `undefined` throws `TypeError`
+before any element is visited (`map`, `filter`, `forEach`, `some`, `find`, `reduce`, `flatMap`,
+`sort`'s comparator and `Array.from`'s mapfn). What remains: `Symbol.isConcatSpreadable` and `Symbol.species` are
 not supported, and `keys`, `values` and `entries` answer arrays rather than iterators. The
 fractional-index crash that used to abort the slice directory is fixed: `norm_index` truncates
 toward zero before clamping, so `[1,2,3].slice(0.5, 2.5)` answers instead of aborting. An array's own
