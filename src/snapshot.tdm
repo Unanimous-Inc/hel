@@ -92,9 +92,26 @@ export fn snapshot_text(rt: Rt): string {
     for (const k of o.props.keys()) {
       props.push([k, enc(o.props.get(k))]);
     }
+    const attrs: any[] = [];
+    if (o.attrs != null) {
+      for (const k of o.attrs.keys()) {
+        const a = o.attrs.get(k);
+        attrs.push([
+          k, a.get("writable") == true ? 1 : 0, a.get("enumerable") == true ? 1 : 0,
+          a.get("configurable") == true ? 1 : 0,
+        ]);
+      }
+    }
+    const accessors: any[] = [];
+    if (o.accessors != null) {
+      for (const k of o.accessors.keys()) {
+        const acc = o.accessors.get(k);
+        accessors.push([k, enc(acc.get("get")), enc(acc.get("set"))]);
+      }
+    }
     cells.push([
       o.id, o.brand, props, enc_list(o.items), enc(o.proto), o.fn, enc(o.env), o.name, o.hkind,
-      o.idx, o.capThis ? 1 : 0, enc(o.capturedThis), o.ekind, o.emsg,
+      o.idx, o.capThis ? 1 : 0, enc(o.capturedThis), o.ekind, o.emsg, attrs, accessors,
     ]);
     i = i + 1;
   }
@@ -217,6 +234,37 @@ export fn restore(rt: Rt, bytes: any[]): void {
     o.proto = dec(heap, c[4]);
     o.env = dec(heap, c[6]);
     o.capturedThis = dec(heap, c[11]);
+    if (c.length > 14 && c[14] != null) {
+      const attrs = c[14];
+      let ai = 0;
+      while (ai < attrs.length) {
+        const a = attrs[ai];
+        const m = new Map();
+        m.set("writable", a[1] == 1);
+        m.set("enumerable", a[2] == 1);
+        m.set("configurable", a[3] == 1);
+        if (o.attrs == null) {
+          o.attrs = new Map();
+        }
+        o.attrs.set(a[0], m);
+        ai = ai + 1;
+      }
+    }
+    if (c.length > 15 && c[15] != null) {
+      const accessors = c[15];
+      let ai = 0;
+      while (ai < accessors.length) {
+        const a = accessors[ai];
+        const acc = new Map();
+        acc.set("get", dec(heap, a[1]));
+        acc.set("set", dec(heap, a[2]));
+        if (o.accessors == null) {
+          o.accessors = new Map();
+        }
+        o.accessors.set(a[0], acc);
+        ai = ai + 1;
+      }
+    }
     i = i + 1;
   }
   rt.logs = [];
