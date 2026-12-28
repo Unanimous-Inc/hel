@@ -779,6 +779,12 @@ fn set_el(rt: any, v: any, i: number, value: any): void {
   }
   const o = v as HObj;
   if (o.brand == "array") {
+    if (i >= o.items.length && !o.extensible) {
+      fail(rt, "TypeError", "Cannot add property " + String(i) + ", object is not extensible");
+    }
+    if (has_attr(o, String(i)) && !attr_of(o, String(i), "writable")) {
+      fail(rt, "TypeError", "Cannot assign to read only property '" + String(i) + "'");
+    }
     while (o.items.length <= i) {
       o.items.push(undefined);
     }
@@ -796,6 +802,9 @@ fn set_length(rt: any, v: any, n: number): void {
   if (o.brand == "array") {
     if (!valid_array_length(n)) {
       fail(rt, "RangeError", "Invalid array length");
+    }
+    if (has_attr(o, "length") && !attr_of(o, "length", "writable")) {
+      fail(rt, "TypeError", "Cannot assign to read only property 'length'");
     }
     if (n < o.items.length) {
       const trimmed: any[] = [];
