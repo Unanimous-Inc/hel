@@ -112,6 +112,7 @@ export fn snapshot_text(rt: Rt): string {
     cells.push([
       o.id, o.brand, props, enc_list(o.items), enc(o.proto), o.fn, enc(o.env), o.name, o.hkind,
       o.idx, o.capThis ? 1 : 0, enc(o.capturedThis), o.ekind, o.emsg, attrs, accessors,
+      o.extensible ? 1 : 0,
     ]);
     i = i + 1;
   }
@@ -249,6 +250,9 @@ export fn restore(rt: Rt, bytes: any[]): void {
         o.attrs.set(a[0], m);
         ai = ai + 1;
       }
+    }
+    if (c.length > 16) {
+      o.extensible = c[16] == 1;
     }
     if (c.length > 15 && c[15] != null) {
       const accessors = c[15];
