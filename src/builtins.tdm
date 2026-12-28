@@ -4,7 +4,7 @@
 import {
   HObj, Heap, JsThrow, new_object, new_array, make_error, is_callable, is_nullish, is_num, is_str,
   is_bool, truthy, to_number, to_string, js_typeof, strict_eq, same_value, same_value_zero, loose_eq, to_int32,
-  to_uint32, to_length, valid_array_length, trim_space,
+  to_uint32, to_length, valid_array_length, trim_space, attr_of, set_attr, has_attr,
 } from "./value.tdm";
 
 export fn is_index_key(key: string): boolean {
@@ -25,15 +25,44 @@ export fn is_index_key(key: string): boolean {
   return Number(key) <= 4294967294;
 }
 
+// Stores a property's attributes, creating the entry when the property is new.
+fn set_attrs(o: HObj, key: string, w: boolean, e: boolean, c: boolean): void {
+  if (o.attrs == null) {
+    o.attrs = new Map();
+  }
+  const m = o.attrs;
+  let a: any = null;
+  if (m.has(key)) {
+    a = m.get(key);
+  } else {
+    a = new Map();
+    m.set(key, a);
+  }
+  a.set("writable", w);
+  a.set("enumerable", e);
+  a.set("configurable", c);
+}
+
+// A built-in method: writable and configurable, not enumerable, the way the reference defines
+// every method on a prototype or namespace object.
 fn def(rt: any, obj: HObj, key: string, native: string): void {
   const f = rt.heap.alloc("native");
   f.name = native;
   f.hkind = "sync";
   obj.props.set(key, f);
+  set_attrs(obj, key, true, false, true);
 }
 
+// A built-in constant: read-only, non-enumerable and non-configurable.
 fn def_value(rt: any, obj: HObj, key: string, value: any): void {
   obj.props.set(key, value);
+  set_attrs(obj, key, false, false, false);
+}
+
+// A non-enumerable writable link such as a prototype's `constructor`.
+fn def_hidden(rt: any, obj: HObj, key: string, value: any): void {
+  obj.props.set(key, value);
+  set_attrs(obj, key, true, false, true);
 }
 
 fn fail(rt: any, kind: string, message: string): any {
@@ -177,14 +206,14 @@ export fn install_globals(rt: any): void {
   def(rt, object, "fromEntries", "Object.fromEntries");
   def(rt, object, "groupBy", "Object.groupBy");
   const objectProto = new_object(rt.heap);
-  objectProto.props.set("constructor", object);
+  def_hidden(rt, objectProto, "constructor", object);
   def(rt, objectProto, "hasOwnProperty", "Object.prototype.hasOwnProperty");
   def(rt, objectProto, "toString", "Object.prototype.toString");
   def(rt, objectProto, "valueOf", "Object.prototype.valueOf");
   def(rt, objectProto, "isPrototypeOf", "Object.prototype.isPrototypeOf");
   def(rt, objectProto, "propertyIsEnumerable", "Object.prototype.propertyIsEnumerable");
   def(rt, objectProto, "toLocaleString", "Object.prototype.toLocaleString");
-  object.props.set("prototype", objectProto);
+  def_hidden(rt, object, "prototype", objectProto);
   rt.heap.objectProto = objectProto;
   math.proto = objectProto;
   json.proto = objectProto;
@@ -199,10 +228,10 @@ export fn install_globals(rt: any): void {
   def(rt, array, "from", "Array.from");
   def(rt, array, "of", "Array.of");
   const arrayProto = new_array(rt.heap);
-  arrayProto.props.set("constructor", array);
+  def_hidden(rt, arrayProto, "constructor", array);
   arrayProto.proto = objectProto;
   install_array_methods(rt, arrayProto);
-  array.props.set("prototype", arrayProto);
+  def_hidden(rt, array, "prototype", arrayProto);
   g.props.set("Array", array);
   globalObj.props.set("Array", array);
 
@@ -284,7 +313,7 @@ fn json_write(rt: any, v: any, out: any, depth: number, stack: any[]): void {
         if (i > 0) {
           out.s = out.s + ",";
         }
-        const el = o.items[i];
+        const el = read_prop(rt, o, String(i));
         if (el === undefined || is_callable(el)) {
           out.s = out.s + "null";
         } else {
@@ -304,7 +333,10 @@ fn json_write(rt: any, v: any, out: any, depth: number, stack: any[]): void {
     out.s = out.s + "{";
     let first = true;
     for (const key of o.props.keys()) {
-      const val = o.props.get(key);
+      if (!attr_of(o, key, "enumerable")) {
+        continue;
+      }
+      const val = read_prop(rt, o, key);
       if (val === undefined || is_callable(val)) {
         continue;
       }
@@ -314,6 +346,23 @@ fn json_write(rt: any, v: any, out: any, depth: number, stack: any[]): void {
       first = false;
       out.s = out.s + json_quote(key) + ":";
       json_write(rt, val, out, depth + 1, stack);
+    }
+    if (o.accessors != null) {
+      for (const key of o.accessors.keys()) {
+        if (!attr_of(o, key, "enumerable")) {
+          continue;
+        }
+        const val = read_prop(rt, o, key);
+        if (val === undefined || is_callable(val)) {
+          continue;
+        }
+        if (!first) {
+          out.s = out.s + ",";
+        }
+        first = false;
+        out.s = out.s + json_quote(key) + ":";
+        json_write(rt, val, out, depth + 1, stack);
+      }
     }
     if (o.brand == "error") {
       if (!o.props.has("message")) {
@@ -791,11 +840,20 @@ fn own_property(rt: any, v: any, key: string): boolean {
         return true;
       }
       if (is_index_key(key)) {
-        return Number(key) < o.items.length;
+        if (Number(key) < o.items.length) {
+          return true;
+        }
+        return o.accessors != null && o.accessors.has(key);
+      }
+      if (o.accessors != null && o.accessors.has(key)) {
+        return true;
       }
       return o.props.has(key);
     }
     if (o.brand == "error" && key == "stack") {
+      return true;
+    }
+    if (o.accessors != null && o.accessors.has(key)) {
       return true;
     }
     return o.props.has(key);
@@ -814,6 +872,208 @@ fn own_property(rt: any, v: any, key: string): boolean {
     fail(rt, "TypeError", "Cannot convert undefined or null to object");
   }
   return false;
+}
+
+// A plain property write on an object, extending an array for an index key.
+fn write_prop(o: HObj, k: string, v: any): void {
+  if (o.brand == "array" && is_index_key(k)) {
+    const i = Number(k);
+    while (o.items.length <= i) {
+      o.items.push(undefined);
+    }
+    o.items[i] = v;
+    return;
+  }
+  o.props.set(k, v);
+}
+
+// One entry of Object.keys, values, entries or getOwnPropertyNames. Only values and entries read
+// the property, so Object.keys never invokes a getter.
+fn push_entry(rt: any, out: HObj, name: string, k: string, src: any): void {
+  if (name == "Object.keys" || name == "Object.getOwnPropertyNames") {
+    out.items.push(k);
+    return;
+  }
+  let v: any = undefined;
+  if (src is HObj) {
+    v = read_prop(rt, src as HObj, k);
+  } else if (is_str(src)) {
+    v = (src as string)[Number(k)];
+  }
+  if (name == "Object.values") {
+    out.items.push(v);
+    return;
+  }
+  const pair = new_array(rt.heap);
+  pair.items.push(k);
+  pair.items.push(v);
+  out.items.push(pair);
+}
+
+// The value a data property holds right now, for the same-value check on a non-writable property.
+fn data_value(rt: any, o: HObj, key: string): any {
+  if (o.brand == "array") {
+    if (key == "length") {
+      return o.items.length;
+    }
+    if (is_index_key(key)) {
+      const i = Number(key);
+      if (i < o.items.length) {
+        return o.items[i];
+      }
+      return undefined;
+    }
+  }
+  return o.props.get(key);
+}
+
+// A property read that invokes an own accessor's getter, the way get_prop does.
+fn read_prop(rt: any, o: HObj, key: string): any {
+  if (o.accessors != null && o.accessors.has(key)) {
+    const acc = o.accessors.get(key);
+    const g = acc.get("get");
+    if (is_callable(g)) {
+      return rt.invoke(rt, g, o, []);
+    }
+    return undefined;
+  }
+  return data_value(rt, o, key);
+}
+
+fn resize_array(o: HObj, n: number): void {
+  while (o.items.length < n) {
+    o.items.push(undefined);
+  }
+  if (n < o.items.length) {
+    const trimmed: any[] = [];
+    let j = 0;
+    while (j < n) {
+      trimmed.push(o.items[j]);
+      j = j + 1;
+    }
+    o.items = trimmed;
+  }
+}
+
+// Object.defineProperty's work: validate the descriptor, refuse an incompatible redefinition of a
+// non-configurable property, and store the value or accessor with its attributes. A property
+// created here defaults to non-writable, non-enumerable and non-configurable; a redefinition keeps
+// the attributes the descriptor leaves out.
+fn define_property(rt: any, src: any, key: string, desc: any): any {
+  if (!(src is HObj)) {
+    fail(rt, "TypeError", "Object.defineProperty called on non-object");
+  }
+  if (!(desc is HObj)) {
+    fail(rt, "TypeError", "Property description must be an object");
+  }
+  const o = src as HObj;
+  const d = desc as HObj;
+  const is_acc = d.props.has("get") || d.props.has("set");
+  const is_data = d.props.has("value") || d.props.has("writable");
+  if (is_acc && is_data) {
+    fail(rt, "TypeError", "Invalid property descriptor. Cannot both specify accessors and a value or writable attribute");
+  }
+  if (o.brand == "array" && key == "length") {
+    if (is_acc || (d.props.has("enumerable") && truthy(d.props.get("enumerable")))
+      || (d.props.has("configurable") && truthy(d.props.get("configurable")))) {
+      fail(rt, "TypeError", "Cannot redefine property: length");
+    }
+    if (d.props.has("value")) {
+      const n = to_number(rt.heap, d.props.get("value"));
+      if (!valid_array_length(n)) {
+        fail(rt, "RangeError", "Invalid array length");
+      }
+      resize_array(o, n);
+    }
+    if (d.props.has("writable")) {
+      set_attr(o, "length", "writable", truthy(d.props.get("writable")));
+    }
+    return src;
+  }
+  const exists = own_property(rt, o, key);
+  const had_acc = o.accessors != null && o.accessors.has(key);
+  const old_acc: any = had_acc ? o.accessors.get(key) : null;
+  if (exists && has_attr(o, key) && !attr_of(o, key, "configurable")) {
+    if (is_acc != had_acc) {
+      fail(rt, "TypeError", "Cannot redefine property: " + key);
+    }
+    if (d.props.has("enumerable") && truthy(d.props.get("enumerable")) != attr_of(o, key, "enumerable")) {
+      fail(rt, "TypeError", "Cannot redefine property: " + key);
+    }
+    if (d.props.has("configurable") && truthy(d.props.get("configurable"))) {
+      fail(rt, "TypeError", "Cannot redefine property: " + key);
+    }
+    if (!had_acc && is_data) {
+      if (!attr_of(o, key, "writable")) {
+        if (d.props.has("writable") && truthy(d.props.get("writable"))) {
+          fail(rt, "TypeError", "Cannot redefine property: " + key);
+        }
+        if (d.props.has("value") && !same_value(d.props.get("value"), data_value(rt, o, key))) {
+          fail(rt, "TypeError", "Cannot redefine property: " + key);
+        }
+      }
+    }
+    if (had_acc && is_acc) {
+      if (d.props.has("get") && d.props.get("get") !== old_acc.get("get")) {
+        fail(rt, "TypeError", "Cannot redefine property: " + key);
+      }
+      if (d.props.has("set") && d.props.get("set") !== old_acc.get("set")) {
+        fail(rt, "TypeError", "Cannot redefine property: " + key);
+      }
+    }
+  }
+  const old_w = exists ? attr_of(o, key, "writable") : false;
+  const old_e = exists ? attr_of(o, key, "enumerable") : false;
+  const old_c = exists ? attr_of(o, key, "configurable") : false;
+  const w = d.props.has("writable") ? truthy(d.props.get("writable")) : old_w;
+  const e = d.props.has("enumerable") ? truthy(d.props.get("enumerable")) : old_e;
+  const c = d.props.has("configurable") ? truthy(d.props.get("configurable")) : old_c;
+  set_attrs(o, key, w, e, c);
+  if (is_acc) {
+    let acc: any = null;
+    if (had_acc) {
+      acc = old_acc;
+    } else {
+      acc = new Map();
+      acc.set("get", undefined);
+      acc.set("set", undefined);
+      if (o.accessors == null) {
+        o.accessors = new Map();
+      }
+      o.accessors.set(key, acc);
+      if (o.brand == "array" && is_index_key(key)) {
+        const i = Number(key);
+        if (i < o.items.length) {
+          o.items[i] = undefined;
+        }
+      } else {
+        o.props.delete(key);
+      }
+    }
+    if (d.props.has("get")) {
+      acc.set("get", d.props.get("get"));
+    }
+    if (d.props.has("set")) {
+      acc.set("set", d.props.get("set"));
+    }
+    return src;
+  }
+  if (had_acc) {
+    o.accessors.delete(key);
+  }
+  if (d.props.has("value") || !exists) {
+    const val = d.props.has("value") ? d.props.get("value") : undefined;
+    if (o.brand == "array" && is_index_key(key)) {
+      const i = Number(key);
+      while (o.items.length <= i) {
+        o.items.push(undefined);
+      }
+      o.items[i] = val;
+    } else {
+      o.props.set(key, val);
+    }
+  }
+  return src;
 }
 
 // The class name Object.prototype.toString puts between "[object " and "]".
@@ -1230,47 +1490,51 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
     || name == "Object.getOwnPropertyNames") {
     const src = arg(args, 0);
     const out = new_array(rt.heap);
+    const all = name == "Object.getOwnPropertyNames";
+    if (is_nullish(src)) {
+      fail(rt, "TypeError", "Cannot convert undefined or null to object");
+    }
     if (src is HObj) {
       const o = src as HObj;
       if (o.brand == "array") {
         let i = 0;
         while (i < o.items.length) {
-          if (name == "Object.keys" || name == "Object.getOwnPropertyNames") {
-            out.items.push(String(i));
-          } else if (name == "Object.values") {
-            out.items.push(o.items[i]);
-          } else {
-            const pair = new_array(rt.heap);
-            pair.items.push(String(i));
-            pair.items.push(o.items[i]);
-            out.items.push(pair);
+          const k = String(i);
+          if (all || attr_of(o, k, "enumerable")) {
+            push_entry(rt, out, name, k, o);
           }
           i = i + 1;
         }
         for (const k of o.props.keys()) {
-          if (name == "Object.keys" || name == "Object.getOwnPropertyNames") {
-            out.items.push(k);
-          } else if (name == "Object.values") {
-            out.items.push(o.props.get(k));
-          } else {
-            const pair = new_array(rt.heap);
-            pair.items.push(k);
-            pair.items.push(o.props.get(k));
-            out.items.push(pair);
+          if (all || attr_of(o, k, "enumerable")) {
+            push_entry(rt, out, name, k, o);
           }
+        }
+        if (o.accessors != null) {
+          for (const k of o.accessors.keys()) {
+            if (is_index_key(k) && Number(k) < o.items.length) {
+              continue;
+            }
+            if (all || attr_of(o, k, "enumerable")) {
+              push_entry(rt, out, name, k, o);
+            }
+          }
+        }
+        if (all) {
+          out.items.push("length");
         }
         return out;
       }
       for (const k of o.props.keys()) {
-        if (name == "Object.keys" || name == "Object.getOwnPropertyNames") {
-          out.items.push(k);
-        } else if (name == "Object.values") {
-          out.items.push(o.props.get(k));
-        } else {
-          const pair = new_array(rt.heap);
-          pair.items.push(k);
-          pair.items.push(o.props.get(k));
-          out.items.push(pair);
+        if (all || attr_of(o, k, "enumerable")) {
+          push_entry(rt, out, name, k, o);
+        }
+      }
+      if (o.accessors != null) {
+        for (const k of o.accessors.keys()) {
+          if (all || attr_of(o, k, "enumerable")) {
+            push_entry(rt, out, name, k, o);
+          }
         }
       }
       return out;
@@ -1279,14 +1543,20 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
       const s = src;
       let i = 0;
       while (i < s.length) {
-        out.items.push(String(i));
+        push_entry(rt, out, name, String(i), s);
         i = i + 1;
+      }
+      if (all) {
+        out.items.push("length");
       }
     }
     return out;
   }
   if (name == "Object.assign") {
     const target = arg(args, 0);
+    if (is_nullish(target)) {
+      fail(rt, "TypeError", "Cannot convert undefined or null to object");
+    }
     let i = 1;
     while (i < args.length) {
       const src = args[i];
@@ -1295,15 +1565,26 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
         if (o.brand == "array") {
           let j = 0;
           while (j < o.items.length) {
-            if (target is HObj) {
-              (target as HObj).props.set(String(j), o.items[j]);
+            const k = String(j);
+            if (attr_of(o, k, "enumerable") && target is HObj) {
+              write_prop(target as HObj, k, read_prop(rt, o, k));
             }
             j = j + 1;
           }
         }
         for (const k of o.props.keys()) {
-          if (target is HObj) {
-            (target as HObj).props.set(k, o.props.get(k));
+          if (attr_of(o, k, "enumerable") && target is HObj) {
+            write_prop(target as HObj, k, read_prop(rt, o, k));
+          }
+        }
+        if (o.accessors != null) {
+          for (const k of o.accessors.keys()) {
+            if (o.brand == "array" && is_index_key(k) && Number(k) < o.items.length) {
+              continue;
+            }
+            if (attr_of(o, k, "enumerable") && target is HObj) {
+              write_prop(target as HObj, k, read_prop(rt, o, k));
+            }
           }
         }
       }
@@ -1365,6 +1646,9 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
       if (o.brand == "array" && is_index_key(key)) {
         return Number(key) < o.items.length;
       }
+      if (o.accessors != null && o.accessors.has(key)) {
+        return true;
+      }
       return o.props.has(key);
     }
     return false;
@@ -1399,8 +1683,19 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
   }
   if (name == "Object.prototype.propertyIsEnumerable") {
     const key = to_string(rt.heap, arg(args, 0));
-    if (thisVal is HObj && (thisVal as HObj).brand == "array" && key == "length") {
-      return false;
+    if (thisVal is HObj) {
+      const o = thisVal as HObj;
+      if (o.brand == "array" && key == "length") {
+        return false;
+      }
+      if (!own_property(rt, thisVal, key)) {
+        return false;
+      }
+      return attr_of(o, key, "enumerable");
+    }
+    if (is_str(thisVal)) {
+      const s = thisVal;
+      return is_index_key(key) && Number(key) < s.length;
     }
     return own_property(rt, thisVal, key);
   }
@@ -1411,22 +1706,19 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
     const src = arg(args, 0);
     const key = to_string(rt.heap, arg(args, 1));
     const desc = arg(args, 2);
-    if (src is HObj && desc is HObj) {
-      const d = desc as HObj;
-      if (d.props.has("value")) {
-        (src as HObj).props.set(key, d.props.get("value"));
-      }
-    }
-    return src;
+    return define_property(rt, src, key, desc);
   }
   if (name == "Object.defineProperties") {
     const src = arg(args, 0);
     const descs = arg(args, 1);
-    if (src is HObj && descs is HObj) {
-      for (const k of (descs as HObj).props.keys()) {
-        const d = (descs as HObj).props.get(k);
-        if (d is HObj && (d as HObj).props.has("value")) {
-          (src as HObj).props.set(k, (d as HObj).props.get("value"));
+    if (!(src is HObj)) {
+      fail(rt, "TypeError", "Object.defineProperties called on non-object");
+    }
+    if (descs is HObj) {
+      const ds = descs as HObj;
+      for (const k of ds.props.keys()) {
+        if (attr_of(ds, k, "enumerable")) {
+          define_property(rt, src, k, ds.props.get(k));
         }
       }
     }
@@ -1435,18 +1727,58 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
   if (name == "Object.getOwnPropertyDescriptor") {
     const src = arg(args, 0);
     const key = to_string(rt.heap, arg(args, 1));
-    if (src is HObj) {
-      const o = src as HObj;
-      if (o.props.has(key)) {
+    if (is_nullish(src)) {
+      fail(rt, "TypeError", "Cannot convert undefined or null to object");
+    }
+    if (is_str(src)) {
+      const s = src;
+      if (key == "length") {
         const d = new_object(rt.heap);
-        d.props.set("value", o.props.get(key));
-        d.props.set("writable", true);
-        d.props.set("enumerable", true);
-        d.props.set("configurable", true);
+        d.props.set("value", s.length);
+        d.props.set("writable", false);
+        d.props.set("enumerable", false);
+        d.props.set("configurable", false);
         return d;
       }
+      if (is_index_key(key) && Number(key) < s.length) {
+        const d = new_object(rt.heap);
+        d.props.set("value", s[Number(key)]);
+        d.props.set("writable", false);
+        d.props.set("enumerable", true);
+        d.props.set("configurable", false);
+        return d;
+      }
+      return undefined;
     }
-    return undefined;
+    if (!(src is HObj)) {
+      return undefined;
+    }
+    const o = src as HObj;
+    if (o.brand == "array" && key == "length") {
+      const d = new_object(rt.heap);
+      d.props.set("value", o.items.length);
+      d.props.set("writable", attr_of(o, "length", "writable"));
+      d.props.set("enumerable", false);
+      d.props.set("configurable", false);
+      return d;
+    }
+    if (!own_property(rt, o, key)) {
+      return undefined;
+    }
+    const d = new_object(rt.heap);
+    if (o.accessors != null && o.accessors.has(key)) {
+      const acc = o.accessors.get(key);
+      d.props.set("get", acc.get("get"));
+      d.props.set("set", acc.get("set"));
+      d.props.set("enumerable", attr_of(o, key, "enumerable"));
+      d.props.set("configurable", attr_of(o, key, "configurable"));
+      return d;
+    }
+    d.props.set("value", data_value(rt, o, key));
+    d.props.set("writable", attr_of(o, key, "writable"));
+    d.props.set("enumerable", attr_of(o, key, "enumerable"));
+    d.props.set("configurable", attr_of(o, key, "configurable"));
+    return d;
   }
   if (name == "Object.fromEntries") {
     const src = arg(args, 0);

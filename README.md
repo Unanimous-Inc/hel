@@ -262,18 +262,19 @@ and with the error type they name). Areas below are the top two path segments; t
 rows, with failure reasons, come from `bin/hel test262 test262/cases/<dir>`. The Array row was
 re-measured on 27 Dec on the current tree at 1-minute load 7–9 (printed before and after each run):
 pop 11/19, join 11/16, reverse 7/12, concat 6/14, isArray 20/23, forEach 94/176, filter 117/213,
-reduce 114/247, map 110/188 and slice 41/46 (both complete inside the cap). The other rows are the
-24 Dec baseline.
+reduce 114/247, map 110/188 and slice 41/46 (both complete inside the cap). The Object row was
+re-measured on 28 Dec on the descriptor tree at 1-minute load 7–9: assign 6/18, entries 6/11,
+is 13/14, keys 39/49, values 6/11. The other rows are the 24 Dec baseline.
 
 | area | pass | total | share |
 |---|---:|---:|---:|
 | built-ins/Array | 531 | 954 | 55.7% |
 | built-ins/Math | 63 | 75 | 84.0% |
-| built-ins/Object | 43 | 103 | 41.7% |
+| built-ins/Object | 70 | 103 | 68.0% |
 | built-ins/String | 136 | 401 | 33.9% |
 | language/expressions | 250 | 316 | 79.1% |
 | language/statements | 195 | 321 | 60.7% |
-| **total** | **1218** | **2170** | **56.1%** |
+| **total** | **1245** | **2170** | **57.4%** |
 
 Two of the 62 selected directories are not in that total: `built-ins/Array/prototype/indexOf` and
 `built-ins/Array/prototype/push` each hit the 180 s cap without printing a total. The per-area table
@@ -319,9 +320,27 @@ index clears the slot (a hole reads as `undefined`), an array's `length` and a s
 `length` cannot be deleted, an inherited property is left alone, a declared name answers `false`,
 and a null or undefined receiver throws `TypeError`.
 
+Properties carry descriptors: `Object.defineProperty` and `Object.defineProperties` store `writable`,
+`enumerable` and `configurable` (a property they create defaults to all three false, a redefinition
+keeps the attributes the descriptor leaves out, and an incompatible redefinition of a
+non-configurable property throws `TypeError`), and `Object.getOwnPropertyDescriptor` reports them
+along with `get`/`set` for an accessor. Accessor properties created that way run their getter and
+setter with the receiver as `this`, whether own or inherited; a write to a non-writable property or
+a getter-only accessor is ignored in sloppy mode and throws `TypeError` in strict mode. The reads
+that walk own properties honour the attributes: `Object.keys`, `values`, `entries`, `assign`,
+`JSON.stringify` and `for-in` visit enumerable properties only and invoke getters,
+`Object.getOwnPropertyNames` lists every own property including non-enumerable ones and accessors,
+and `propertyIsEnumerable` answers from the attribute. Built-in methods, constants and
+`constructor`/`prototype` links are non-enumerable, so `Object.keys(Array.prototype)` is empty. An
+array's `length` is writable, non-enumerable and non-configurable, and `defineProperty` on it can
+resize the array or make it read-only. Attributes and accessors survive a snapshot. One divergence
+remains: an accessor created between two data properties is listed after the data properties,
+because accessors live in their own table beside the data properties.
+
 Named boundaries — each a `SyntaxError` or a `ReferenceError` that names the construct, not a silent
 misparse: classes, generators, destructuring, regexp literals and `RegExp`, `Symbol`, `BigInt`,
-`Proxy`/`Reflect`, modules, `eval`, `with`, getters and setters, `arguments`, async function syntax
+`Proxy`/`Reflect`, modules, `eval`, `with`, getter and setter syntax in object literals (accessor
+properties are created with `Object.defineProperty`), `arguments`, async function syntax
 (a suspending host call is the async boundary), optional catch binding, and per-iteration `let`
 bindings inside a loop whose closures capture the loop variable.
 

@@ -7,7 +7,8 @@
 import {
   HObj, Heap, JsThrow, new_object, new_array, new_env, make_error, is_callable, is_nullish, is_num,
   is_str, is_bool, truthy, to_number, to_string, js_typeof, strict_eq, same_value, same_value_zero,
-  loose_eq, to_int32, to_uint32, valid_array_length, export_value, import_value,
+  loose_eq, to_int32, to_uint32, valid_array_length, export_value, import_value, set_attr, attr_of,
+  has_attr,
 } from "./value.tdm";
 import { Prog, Fn } from "./compile.tdm";
 import * as op from "./opcodes.tdm";
@@ -136,12 +137,24 @@ fn native_ref(rt: Rt, name: string, thisVal: any): HObj {
   return o;
 }
 
+// An accessor property's getter, called with the receiver as `this`; undefined when there is none.
+fn call_getter(rt: Rt, acc: any, receiver: any): any {
+  const g = acc.get("get");
+  if (is_callable(g)) {
+    return rt.invoke(rt, g, receiver, []);
+  }
+  return undefined;
+}
+
 export fn get_prop(rt: Rt, obj: any, key: string): any {
   if (obj is HObj) {
     const o = obj as HObj;
     if (o.brand == "array") {
       if (key == "length") {
         return o.items.length;
+      }
+      if (o.accessors != null && o.accessors.has(key)) {
+        return call_getter(rt, o.accessors.get(key), obj);
       }
       if (is_index_key(key)) {
         const i = Number(key);
@@ -159,6 +172,9 @@ export fn get_prop(rt: Rt, obj: any, key: string): any {
       }
       while (p is HObj) {
         const po = p as HObj;
+        if (po.accessors != null && po.accessors.has(key)) {
+          return call_getter(rt, po.accessors.get(key), obj);
+        }
         if (po.props.has(key)) {
           return po.props.get(key);
         }
@@ -182,7 +198,9 @@ export fn get_prop(rt: Rt, obj: any, key: string): any {
       if (key == "prototype") {
         const proto = new_object(rt.heap);
         proto.props.set("constructor", obj);
+        set_attr(proto, "constructor", "enumerable", false);
         o.props.set("prototype", proto);
+        set_attr(o, "prototype", "enumerable", false);
         return proto;
       }
       return undefined;
@@ -190,6 +208,9 @@ export fn get_prop(rt: Rt, obj: any, key: string): any {
     if (o.brand == "error") {
       if (key == "name") {
         return o.ekind;
+      }
+      if (o.accessors != null && o.accessors.has(key)) {
+        return call_getter(rt, o.accessors.get(key), obj);
       }
       if (o.props.has(key)) {
         return o.props.get(key);
@@ -203,6 +224,9 @@ export fn get_prop(rt: Rt, obj: any, key: string): any {
       let p: any = o.proto;
       while (p is HObj) {
         const po = p as HObj;
+        if (po.accessors != null && po.accessors.has(key)) {
+          return call_getter(rt, po.accessors.get(key), obj);
+        }
         if (po.props.has(key)) {
           return po.props.get(key);
         }
@@ -210,12 +234,18 @@ export fn get_prop(rt: Rt, obj: any, key: string): any {
       }
       return undefined;
     }
+    if (o.accessors != null && o.accessors.has(key)) {
+      return call_getter(rt, o.accessors.get(key), obj);
+    }
     if (o.props.has(key)) {
       return o.props.get(key);
     }
     let p: any = o.proto;
     while (p is HObj) {
       const po = p as HObj;
+      if (po.accessors != null && po.accessors.has(key)) {
+        return call_getter(rt, po.accessors.get(key), obj);
+      }
       if (po.props.has(key)) {
         return po.props.get(key);
       }
@@ -272,11 +302,68 @@ export fn get_prop(rt: Rt, obj: any, key: string): any {
   throw new JsThrow(make_error(rt.heap, "TypeError", "Cannot read properties of undefined (reading '" + key + "')"));
 }
 
+// An accessor property's setter, called with the receiver as `this`; a missing setter ignores the
+// write in sloppy mode and throws TypeError in strict mode.
+fn call_setter(rt: Rt, acc: any, receiver: any, key: string, value: any): void {
+  const s = acc.get("set");
+  if (is_callable(s)) {
+    rt.invoke(rt, s, receiver, [value]);
+    return;
+  }
+  if (rt.strict) {
+    throw new JsThrow(make_error(rt.heap, "TypeError", "Cannot set property " + key + " which has only a getter"));
+  }
+}
+
+// The first accessor for `key` along the prototype chain, or null.
+fn proto_accessor(rt: Rt, o: HObj, key: string): any {
+  let p: any = o.proto;
+  if (p == null && o.brand == "array") {
+    p = array_proto(rt);
+  }
+  while (p is HObj) {
+    const po = p as HObj;
+    if (po.accessors != null && po.accessors.has(key)) {
+      return po.accessors.get(key);
+    }
+    p = po.proto;
+  }
+  return null;
+}
+
+// A write to a non-writable property is ignored in sloppy mode and a TypeError in strict mode.
+fn refuse_write(rt: Rt, key: string): void {
+  if (rt.strict) {
+    throw new JsThrow(make_error(rt.heap, "TypeError", "Cannot assign to read only property '" + key + "'"));
+  }
+}
+
+// True when the prototype chain holds a non-writable data property for `key`, which blocks the
+// write before an own property is created.
+fn proto_readonly(rt: Rt, o: HObj, key: string): boolean {
+  let p: any = o.proto;
+  if (p == null && o.brand == "array") {
+    p = array_proto(rt);
+  }
+  while (p is HObj) {
+    const po = p as HObj;
+    if (po.props.has(key)) {
+      return !attr_of(po, key, "writable");
+    }
+    p = po.proto;
+  }
+  return false;
+}
+
 export fn set_prop(rt: Rt, obj: any, key: string, value: any): void {
   if (obj is HObj) {
     const o = obj as HObj;
     if (o.brand == "array") {
       if (key == "length") {
+        if (has_attr(o, "length") && !attr_of(o, "length", "writable")) {
+          refuse_write(rt, key);
+          return;
+        }
         const n = to_number(rt.heap, value);
         if (!valid_array_length(n)) {
           throw new JsThrow(make_error(rt.heap, "RangeError", "Invalid array length"));
@@ -299,7 +386,15 @@ export fn set_prop(rt: Rt, obj: any, key: string, value: any): void {
         }
         return;
       }
+      if (o.accessors != null && o.accessors.has(key)) {
+        call_setter(rt, o.accessors.get(key), obj, key, value);
+        return;
+      }
       if (is_index_key(key)) {
+        if (has_attr(o, key) && !attr_of(o, key, "writable")) {
+          refuse_write(rt, key);
+          return;
+        }
         const i = Number(key);
         while (o.items.length <= i) {
           o.items.push(undefined);
@@ -307,7 +402,45 @@ export fn set_prop(rt: Rt, obj: any, key: string, value: any): void {
         o.items[i] = value;
         return;
       }
+      if (o.props.has(key)) {
+        if (!attr_of(o, key, "writable")) {
+          refuse_write(rt, key);
+          return;
+        }
+        o.props.set(key, value);
+        return;
+      }
+      const pa = proto_accessor(rt, o, key);
+      if (pa != null) {
+        call_setter(rt, pa, obj, key, value);
+        return;
+      }
+      if (proto_readonly(rt, o, key)) {
+        refuse_write(rt, key);
+        return;
+      }
       o.props.set(key, value);
+      return;
+    }
+    if (o.accessors != null && o.accessors.has(key)) {
+      call_setter(rt, o.accessors.get(key), obj, key, value);
+      return;
+    }
+    if (o.props.has(key)) {
+      if (!attr_of(o, key, "writable")) {
+        refuse_write(rt, key);
+        return;
+      }
+      o.props.set(key, value);
+      return;
+    }
+    const pa = proto_accessor(rt, o, key);
+    if (pa != null) {
+      call_setter(rt, pa, obj, key, value);
+      return;
+    }
+    if (proto_readonly(rt, o, key)) {
+      refuse_write(rt, key);
       return;
     }
     o.props.set(key, value);
@@ -1164,13 +1297,27 @@ fn make_iter(rt: Rt, src: any, mode: string): HObj {
       if (o.brand == "array") {
         let i = 0;
         while (i < o.items.length) {
-          it.items.push(String(i));
+          const k = String(i);
+          if (attr_of(o, k, "enumerable")) {
+            it.items.push(k);
+          }
           i = i + 1;
         }
-        return it;
       }
       for (const k of o.props.keys()) {
-        it.items.push(k);
+        if (attr_of(o, k, "enumerable")) {
+          it.items.push(k);
+        }
+      }
+      if (o.accessors != null) {
+        for (const k of o.accessors.keys()) {
+          if (o.brand == "array" && is_index_key(k) && Number(k) < o.items.length) {
+            continue;
+          }
+          if (attr_of(o, k, "enumerable")) {
+            it.items.push(k);
+          }
+        }
       }
       return it;
     }
@@ -1269,11 +1416,17 @@ fn in_object(rt: Rt, key: any, obj: any): boolean {
     const o = obj as HObj;
     if (o.brand == "array") {
       if (is_index_key(k)) {
-        return Number(k) < o.items.length;
+        if (Number(k) < o.items.length) {
+          return true;
+        }
+        return o.accessors != null && o.accessors.has(k);
       }
       if (k == "length") {
         return true;
       }
+    }
+    if (o.accessors != null && o.accessors.has(k)) {
+      return true;
     }
     if (o.props.has(k)) {
       return true;
@@ -1284,6 +1437,9 @@ fn in_object(rt: Rt, key: any, obj: any): boolean {
     }
     while (p is HObj) {
       const po = p as HObj;
+      if (po.accessors != null && po.accessors.has(k)) {
+        return true;
+      }
       if (po.props.has(k)) {
         return true;
       }
@@ -1366,7 +1522,9 @@ export fn construct_push(rt: Rt, f: Frame, callee: any, args: any[]): void {
   if (!c.props.has("prototype")) {
     const proto = new_object(rt.heap);
     proto.props.set("constructor", c);
+    set_attr(proto, "constructor", "enumerable", false);
     c.props.set("prototype", proto);
+    set_attr(c, "prototype", "enumerable", false);
   }
   const obj = new_object(rt.heap);
   obj.proto = c.props.get("prototype");
