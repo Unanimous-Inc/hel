@@ -825,6 +825,22 @@ fn own_property(rt: any, v: any, key: string): boolean {
   return false;
 }
 
+// One entry of Object.keys, values, entries or getOwnPropertyNames.
+fn push_entry(rt: any, out: HObj, name: string, k: string, v: any): void {
+  if (name == "Object.keys" || name == "Object.getOwnPropertyNames") {
+    out.items.push(k);
+    return;
+  }
+  if (name == "Object.values") {
+    out.items.push(v);
+    return;
+  }
+  const pair = new_array(rt.heap);
+  pair.items.push(k);
+  pair.items.push(v);
+  out.items.push(pair);
+}
+
 // Stores a property's attributes, creating the entry when the property is new.
 fn set_attrs(o: HObj, key: string, w: boolean, e: boolean, c: boolean): void {
   if (o.attrs == null) {
@@ -1423,47 +1439,51 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
     || name == "Object.getOwnPropertyNames") {
     const src = arg(args, 0);
     const out = new_array(rt.heap);
+    const all = name == "Object.getOwnPropertyNames";
+    if (is_nullish(src)) {
+      fail(rt, "TypeError", "Cannot convert undefined or null to object");
+    }
     if (src is HObj) {
       const o = src as HObj;
       if (o.brand == "array") {
         let i = 0;
         while (i < o.items.length) {
-          if (name == "Object.keys" || name == "Object.getOwnPropertyNames") {
-            out.items.push(String(i));
-          } else if (name == "Object.values") {
-            out.items.push(o.items[i]);
-          } else {
-            const pair = new_array(rt.heap);
-            pair.items.push(String(i));
-            pair.items.push(o.items[i]);
-            out.items.push(pair);
+          const k = String(i);
+          if (all || attr_of(o, k, "enumerable")) {
+            push_entry(rt, out, name, k, read_prop(rt, o, k));
           }
           i = i + 1;
         }
         for (const k of o.props.keys()) {
-          if (name == "Object.keys" || name == "Object.getOwnPropertyNames") {
-            out.items.push(k);
-          } else if (name == "Object.values") {
-            out.items.push(o.props.get(k));
-          } else {
-            const pair = new_array(rt.heap);
-            pair.items.push(k);
-            pair.items.push(o.props.get(k));
-            out.items.push(pair);
+          if (all || attr_of(o, k, "enumerable")) {
+            push_entry(rt, out, name, k, read_prop(rt, o, k));
           }
+        }
+        if (o.accessors != null) {
+          for (const k of o.accessors.keys()) {
+            if (is_index_key(k) && Number(k) < o.items.length) {
+              continue;
+            }
+            if (all || attr_of(o, k, "enumerable")) {
+              push_entry(rt, out, name, k, read_prop(rt, o, k));
+            }
+          }
+        }
+        if (all) {
+          out.items.push("length");
         }
         return out;
       }
       for (const k of o.props.keys()) {
-        if (name == "Object.keys" || name == "Object.getOwnPropertyNames") {
-          out.items.push(k);
-        } else if (name == "Object.values") {
-          out.items.push(o.props.get(k));
-        } else {
-          const pair = new_array(rt.heap);
-          pair.items.push(k);
-          pair.items.push(o.props.get(k));
-          out.items.push(pair);
+        if (all || attr_of(o, k, "enumerable")) {
+          push_entry(rt, out, name, k, read_prop(rt, o, k));
+        }
+      }
+      if (o.accessors != null) {
+        for (const k of o.accessors.keys()) {
+          if (all || attr_of(o, k, "enumerable")) {
+            push_entry(rt, out, name, k, read_prop(rt, o, k));
+          }
         }
       }
       return out;
@@ -1472,8 +1492,11 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
       const s = src;
       let i = 0;
       while (i < s.length) {
-        out.items.push(String(i));
+        push_entry(rt, out, name, String(i), s[i]);
         i = i + 1;
+      }
+      if (all) {
+        out.items.push("length");
       }
     }
     return out;
