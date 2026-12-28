@@ -308,6 +308,22 @@ fn call_setter(rt: Rt, acc: any, receiver: any, value: any): void {
   }
 }
 
+// The first accessor for `key` along the prototype chain, or null.
+fn proto_accessor(rt: Rt, o: HObj, key: string): any {
+  let p: any = o.proto;
+  if (p == null && o.brand == "array") {
+    p = array_proto(rt);
+  }
+  while (p is HObj) {
+    const po = p as HObj;
+    if (po.accessors != null && po.accessors.has(key)) {
+      return po.accessors.get(key);
+    }
+    p = po.proto;
+  }
+  return null;
+}
+
 export fn set_prop(rt: Rt, obj: any, key: string, value: any): void {
   if (obj is HObj) {
     const o = obj as HObj;
@@ -347,11 +363,21 @@ export fn set_prop(rt: Rt, obj: any, key: string, value: any): void {
         o.items[i] = value;
         return;
       }
+      const pa = proto_accessor(rt, o, key);
+      if (pa != null) {
+        call_setter(rt, pa, obj, value);
+        return;
+      }
       o.props.set(key, value);
       return;
     }
     if (o.accessors != null && o.accessors.has(key)) {
       call_setter(rt, o.accessors.get(key), obj, value);
+      return;
+    }
+    const pa = proto_accessor(rt, o, key);
+    if (pa != null) {
+      call_setter(rt, pa, obj, value);
       return;
     }
     o.props.set(key, value);
