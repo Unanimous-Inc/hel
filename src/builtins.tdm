@@ -779,6 +779,12 @@ fn set_el(rt: any, v: any, i: number, value: any): void {
   }
   const o = v as HObj;
   if (o.brand == "array") {
+    if (i >= o.items.length && !o.extensible) {
+      fail(rt, "TypeError", "Cannot add property " + String(i) + ", object is not extensible");
+    }
+    if (has_attr(o, String(i)) && !attr_of(o, String(i), "writable")) {
+      fail(rt, "TypeError", "Cannot assign to read only property '" + String(i) + "'");
+    }
     while (o.items.length <= i) {
       o.items.push(undefined);
     }
@@ -796,6 +802,9 @@ fn set_length(rt: any, v: any, n: number): void {
   if (o.brand == "array") {
     if (!valid_array_length(n)) {
       fail(rt, "RangeError", "Invalid array length");
+    }
+    if (has_attr(o, "length") && !attr_of(o, "length", "writable")) {
+      fail(rt, "TypeError", "Cannot assign to read only property 'length'");
     }
     if (n < o.items.length) {
       const trimmed: any[] = [];
@@ -874,15 +883,29 @@ fn own_property(rt: any, v: any, key: string): boolean {
   return false;
 }
 
-// A plain property write on an object, extending an array for an index key.
-fn write_prop(o: HObj, k: string, v: any): void {
+// Object.assign's copy of one property onto the target. A new property on a non-extensible target
+// is the TypeError the reference throws.
+fn write_prop(rt: any, o: HObj, k: string, v: any): void {
   if (o.brand == "array" && is_index_key(k)) {
     const i = Number(k);
+    if (i >= o.items.length && !o.extensible) {
+      fail(rt, "TypeError", "Cannot add property " + k + ", object is not extensible");
+    }
+    if (has_attr(o, k) && !attr_of(o, k, "writable")) {
+      fail(rt, "TypeError", "Cannot assign to read only property '" + k + "'");
+    }
     while (o.items.length <= i) {
       o.items.push(undefined);
     }
     o.items[i] = v;
     return;
+  }
+  if (own_property(rt, o, k)) {
+    if (!attr_of(o, k, "writable")) {
+      fail(rt, "TypeError", "Cannot assign to read only property '" + k + "'");
+    }
+  } else if (!o.extensible) {
+    fail(rt, "TypeError", "Cannot add property " + k + ", object is not extensible");
   }
   o.props.set(k, v);
 }
@@ -955,6 +978,105 @@ fn resize_array(o: HObj, n: number): void {
   }
 }
 
+// Every own property key of an object, in the order Object.keys lists them: array indices, then
+// the named data properties, then the accessor properties.
+fn own_keys_all(o: HObj): string[] {
+  const out: string[] = [];
+  if (o.brand == "array") {
+    let i = 0;
+    while (i < o.items.length) {
+      out.push(String(i));
+      i = i + 1;
+    }
+  }
+  for (const k of o.props.keys()) {
+    out.push(k);
+  }
+  if (o.accessors != null) {
+    for (const k of o.accessors.keys()) {
+      if (o.brand == "array" && is_index_key(k) && Number(k) < o.items.length) {
+        continue;
+      }
+      out.push(k);
+    }
+  }
+  return out;
+}
+
+// Whether a key can still be redefined or deleted. An array's length never can.
+fn is_configurable(o: HObj, k: string): boolean {
+  if (o.brand == "array" && k == "length") {
+    return false;
+  }
+  return attr_of(o, k, "configurable");
+}
+
+// An object is sealed once none of its own properties can be deleted or redefined.
+fn all_nonconfigurable(o: HObj): boolean {
+  const ks = own_keys_all(o);
+  let i = 0;
+  while (i < ks.length) {
+    if (is_configurable(o, ks[i])) {
+      return false;
+    }
+    i = i + 1;
+  }
+  return true;
+}
+
+// An object is frozen once it is also non-writable: every data property is read-only. An accessor
+// has no writable attribute.
+fn all_readonly(o: HObj): boolean {
+  const ks = own_keys_all(o);
+  let i = 0;
+  while (i < ks.length) {
+    const k = ks[i];
+    const is_acc = o.accessors != null && o.accessors.has(k);
+    if (!is_acc && attr_of(o, k, "writable")) {
+      return false;
+    }
+    i = i + 1;
+  }
+  if (o.brand == "array" && attr_of(o, "length", "writable")) {
+    return false;
+  }
+  return true;
+}
+
+// Object.seal: every own property becomes non-configurable and the object stops accepting new
+// properties.
+fn seal_object(o: HObj): void {
+  const ks = own_keys_all(o);
+  let i = 0;
+  while (i < ks.length) {
+    set_attr(o, ks[i], "configurable", false);
+    i = i + 1;
+  }
+  o.extensible = false;
+}
+
+// Object.freeze: seal, and make every data property read-only. An array's length goes read-only
+// too, the way the reference freezes it.
+fn freeze_object(o: HObj): void {
+  const ks = own_keys_all(o);
+  let i = 0;
+  while (i < ks.length) {
+    const k = ks[i];
+    set_attr(o, k, "configurable", false);
+    const is_acc = o.accessors != null && o.accessors.has(k);
+    if (!is_acc) {
+      set_attr(o, k, "writable", false);
+    }
+    i = i + 1;
+  }
+  if (o.brand == "array") {
+    set_attr(o, "length", "writable", false);
+    set_attr(o, "length", "configurable", false);
+    set_attr(o, "length", "enumerable", false);
+  }
+  o.extensible = false;
+}
+
 // Object.defineProperty's work: validate the descriptor, refuse an incompatible redefinition of a
 // non-configurable property, and store the value or accessor with its attributes. A property
 // created here defaults to non-writable, non-enumerable and non-configurable; a redefinition keeps
@@ -991,6 +1113,9 @@ fn define_property(rt: any, src: any, key: string, desc: any): any {
     return src;
   }
   const exists = own_property(rt, o, key);
+  if (!exists && !o.extensible) {
+    fail(rt, "TypeError", "Cannot define property " + key + ", object is not extensible");
+  }
   const had_acc = o.accessors != null && o.accessors.has(key);
   const old_acc: any = had_acc ? o.accessors.get(key) : null;
   if (exists && has_attr(o, key) && !attr_of(o, key, "configurable")) {
@@ -1567,14 +1692,14 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
           while (j < o.items.length) {
             const k = String(j);
             if (attr_of(o, k, "enumerable") && target is HObj) {
-              write_prop(target as HObj, k, read_prop(rt, o, k));
+              write_prop(rt, target as HObj, k, read_prop(rt, o, k));
             }
             j = j + 1;
           }
         }
         for (const k of o.props.keys()) {
           if (attr_of(o, k, "enumerable") && target is HObj) {
-            write_prop(target as HObj, k, read_prop(rt, o, k));
+            write_prop(rt, target as HObj, k, read_prop(rt, o, k));
           }
         }
         if (o.accessors != null) {
@@ -1583,7 +1708,7 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
               continue;
             }
             if (attr_of(o, k, "enumerable") && target is HObj) {
-              write_prop(target as HObj, k, read_prop(rt, o, k));
+              write_prop(rt, target as HObj, k, read_prop(rt, o, k));
             }
           }
         }
@@ -1622,18 +1747,55 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
     }
     return src;
   }
-  if (name == "Object.freeze" || name == "Object.seal" || name == "Object.preventExtensions") {
-    return arg(args, 0);
-  }
-  if (name == "Object.isFrozen" || name == "Object.isSealed") {
+  if (name == "Object.freeze") {
     const src = arg(args, 0);
     if (src is HObj) {
+      freeze_object(src as HObj);
+    }
+    return src;
+  }
+  if (name == "Object.seal") {
+    const src = arg(args, 0);
+    if (src is HObj) {
+      seal_object(src as HObj);
+    }
+    return src;
+  }
+  if (name == "Object.preventExtensions") {
+    const src = arg(args, 0);
+    if (src is HObj) {
+      (src as HObj).extensible = false;
+    }
+    return src;
+  }
+  if (name == "Object.isFrozen") {
+    const src = arg(args, 0);
+    if (!(src is HObj)) {
+      return true;
+    }
+    const o = src as HObj;
+    if (o.extensible) {
       return false;
     }
-    return true;
+    return all_nonconfigurable(o) && all_readonly(o);
+  }
+  if (name == "Object.isSealed") {
+    const src = arg(args, 0);
+    if (!(src is HObj)) {
+      return true;
+    }
+    const o = src as HObj;
+    if (o.extensible) {
+      return false;
+    }
+    return all_nonconfigurable(o);
   }
   if (name == "Object.isExtensible") {
-    return true;
+    const src = arg(args, 0);
+    if (src is HObj) {
+      return (src as HObj).extensible;
+    }
+    return false;
   }
   if (name == "Object.is") {
     return same_value(arg(args, 0), arg(args, 1));

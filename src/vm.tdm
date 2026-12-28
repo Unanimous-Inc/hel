@@ -396,6 +396,10 @@ export fn set_prop(rt: Rt, obj: any, key: string, value: any): void {
           return;
         }
         const i = Number(key);
+        if (i >= o.items.length && !o.extensible) {
+          refuse_write(rt, key);
+          return;
+        }
         while (o.items.length <= i) {
           o.items.push(undefined);
         }
@@ -416,6 +420,10 @@ export fn set_prop(rt: Rt, obj: any, key: string, value: any): void {
         return;
       }
       if (proto_readonly(rt, o, key)) {
+        refuse_write(rt, key);
+        return;
+      }
+      if (!o.extensible) {
         refuse_write(rt, key);
         return;
       }
@@ -440,6 +448,10 @@ export fn set_prop(rt: Rt, obj: any, key: string, value: any): void {
       return;
     }
     if (proto_readonly(rt, o, key)) {
+      refuse_write(rt, key);
+      return;
+    }
+    if (!o.extensible) {
       refuse_write(rt, key);
       return;
     }
@@ -486,21 +498,33 @@ fn delete_prop(rt: Rt, obj: any, key: any): boolean {
   if (obj is HObj) {
     const o = obj as HObj;
     const k = to_string(rt.heap, key);
-    if (o.brand == "array") {
-      if (k == "length") {
-        return false;
-      }
-      if (is_index_key(k)) {
-        const i = Number(k);
-        if (i < o.items.length) {
-          o.items[i] = undefined;
-        }
-        return true;
-      }
-      o.props.delete(k);
-      return true;
+    if (o.brand == "array" && k == "length") {
+      return false;
     }
-    o.props.delete(k);
+    let own = false;
+    let index = -1;
+    if (o.brand == "array" && is_index_key(k) && Number(k) < o.items.length) {
+      own = true;
+      index = Number(k);
+    } else if (o.accessors != null && o.accessors.has(k)) {
+      own = true;
+    } else if (o.props.has(k)) {
+      own = true;
+    }
+    if (own && has_attr(o, k) && !attr_of(o, k, "configurable")) {
+      return false;
+    }
+    if (index >= 0) {
+      o.items[index] = undefined;
+    } else {
+      o.props.delete(k);
+    }
+    if (o.accessors != null) {
+      o.accessors.delete(k);
+    }
+    if (o.attrs != null) {
+      o.attrs.delete(k);
+    }
     return true;
   }
   if (is_str(obj)) {

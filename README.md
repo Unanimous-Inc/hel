@@ -337,6 +337,15 @@ resize the array or make it read-only. Attributes and accessors survive a snapsh
 remains: an accessor created between two data properties is listed after the data properties,
 because accessors live in their own table beside the data properties.
 
+Object integrity follows from the same attributes. `Object.preventExtensions` stops new properties
+(a sloppy add is ignored, a strict add or a `defineProperty` on a new key throws `TypeError`),
+`Object.seal` also makes every own property non-configurable, and `Object.freeze` makes every data
+property read-only too (an array's `length` goes read-only with it); all three return the object
+and work on arrays and accessors. `Object.isExtensible`, `Object.isSealed` and `Object.isFrozen`
+answer from the same flags, and treat a primitive as already frozen, sealed and non-extensible.
+`delete` honours the `configurable` attribute: it refuses a non-configurable data property or
+accessor, and drops a configurable one. The extensible flag survives a snapshot.
+
 Named boundaries — each a `SyntaxError` or a `ReferenceError` that names the construct, not a silent
 misparse: classes, generators, destructuring, regexp literals and `RegExp`, `Symbol`, `BigInt`,
 `Proxy`/`Reflect`, modules, `eval`, `with`, getter and setter syntax in object literals (accessor
