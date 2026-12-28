@@ -311,6 +311,9 @@ export fn to_primitive(h: Heap, v: any): any {
   if (o.brand == "error") {
     return to_string_prim(o);
   }
+  if (o.props.has("$prim")) {
+    return o.props.get("$prim");
+  }
   return "[object Object]";
 }
 
@@ -361,6 +364,9 @@ fn to_string_prim(v: any): string {
     }
     if (o.brand == "function" || o.brand == "native") {
       return "function " + o.name + "() { [native code] }";
+    }
+    if (o.props.has("$prim")) {
+      return to_string_prim(o.props.get("$prim"));
     }
     return "[object Object]";
   }
