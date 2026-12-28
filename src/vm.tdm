@@ -14,6 +14,7 @@ import { Prog, Fn } from "./compile.tdm";
 import * as op from "./opcodes.tdm";
 import {
   call_native, install_globals, array_proto, string_method, number_method, object_method, is_index_key, json_stringify,
+  box_primitive,
 } from "./builtins.tdm";
 
 export class Completion {
@@ -1580,7 +1581,12 @@ export fn construct_push(rt: Rt, f: Frame, callee: any, args: any[]): void {
   }
   const c = callee as HObj;
   if (c.brand == "native") {
-    f.stack.push(call_native(rt, c, undefined, args));
+    const made = call_native(rt, c, undefined, args);
+    if (c.name == "Boolean" || c.name == "Number" || c.name == "String") {
+      f.stack.push(box_primitive(rt, made));
+      return;
+    }
+    f.stack.push(made);
     return;
   }
   if (c.brand != "function") {
