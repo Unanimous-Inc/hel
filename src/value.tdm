@@ -38,6 +38,7 @@ export class HObj {
   emsg: string = "";
   attrs: any = null;
   accessors: any = null;
+  extensible: boolean = true;
 }
 
 // Property attributes: an entry in `attrs` holds writable, enumerable and configurable. A key with
