@@ -1,0 +1,99 @@
+// Property descriptors: Object.defineProperty stores writable, enumerable and configurable, and
+// get/set accessors; the reads that walk own properties (Object.keys, values, entries, assign,
+// getOwnPropertyNames, JSON.stringify, for-in) honour them the way the reference does.
+import { make, execute } from "../src/index.tdm";
+
+fn check(source: string, expected: string, label: string): void {
+  const r = execute(make(new Map()), source);
+  assert(r.get("ok") === true, label + " ran: " + String(r.get("error")));
+  assert(r.get("value") === expected, label + ": " + String(r.get("value")));
+}
+
+fn fails(source: string, kind: string, label: string): void {
+  const r = execute(make(new Map()), source);
+  assert(r.get("ok") === false, label + " must fail");
+  assert(r.get("error").get("kind") === kind, label + " fails as " + kind + ": " + String(r.get("error").get("kind")));
+}
+
+// Object.defineProperty: a new property defaults to non-writable, non-enumerable, non-configurable.
+check("var o = {}; Object.defineProperty(o, \"x\", {value: 1}); return [o.x, Object.keys(o).length, o.propertyIsEnumerable(\"x\"), Object.getOwnPropertyDescriptor(o, \"x\").writable, Object.getOwnPropertyDescriptor(o, \"x\").enumerable, Object.getOwnPropertyDescriptor(o, \"x\").configurable];", "[1,0,false,false,false,false]", "defineProperty defaults to all three false");
+check("var o = {}; Object.defineProperty(o, \"x\", {value: 2, writable: true, enumerable: true, configurable: true}); o.x = 3; return [o.x, Object.keys(o), JSON.stringify(o)];", "[3,[\"x\"],\"{\\\"x\\\":3}\"]", "defineProperty with all three true behaves like a plain property");
+check("var o = {}; return Object.defineProperty(o, \"x\", {value: 1}) === o;", "true", "defineProperty returns the object");
+check("var o = {}; Object.defineProperty(o, \"x\", {}); return [o.x, o.hasOwnProperty(\"x\"), Object.keys(o).length];", "[null,true,0]", "an empty descriptor creates an undefined non-enumerable property");
+check("var o = {a: 5}; Object.defineProperty(o, \"a\", {}); return o.a;", "5", "an empty descriptor keeps an existing value");
+check("var o = {a: 1}; Object.defineProperty(o, \"a\", {value: 2}); var d = Object.getOwnPropertyDescriptor(o, \"a\"); return [o.a, d.writable, d.enumerable, d.configurable];", "[2,true,true,true]", "redefining an assigned property keeps its attributes");
+
+// writable: a write to a non-writable property is ignored in sloppy mode and throws in strict mode.
+check("var o = {}; Object.defineProperty(o, \"x\", {value: 1, writable: false}); o.x = 2; return o.x;", "1", "a sloppy write to a non-writable property is ignored");
+fails("\"use strict\"; var o = {}; Object.defineProperty(o, \"x\", {value: 1, writable: false}); o.x = 2; return o.x;", "TypeError", "a strict write to a non-writable property throws");
+check("var p = {}; Object.defineProperty(p, \"x\", {value: 1, writable: false}); var o = Object.create(p); o.x = 2; return [o.x, o.hasOwnProperty(\"x\")];", "[1,false]", "a sloppy write shadowing an inherited non-writable property is ignored");
+fails("\"use strict\"; var p = {}; Object.defineProperty(p, \"x\", {value: 1, writable: false}); var o = Object.create(p); o.x = 2; return o.x;", "TypeError", "a strict write shadowing an inherited non-writable property throws");
+
+// configurable: a non-configurable property refuses an incompatible redefinition.
+fails("var o = {}; Object.defineProperty(o, \"x\", {value: 1}); Object.defineProperty(o, \"x\", {value: 2}); return o.x;", "TypeError", "a non-configurable value cannot change");
+check("var o = {}; Object.defineProperty(o, \"x\", {value: 1}); Object.defineProperty(o, \"x\", {value: 1}); return o.x;", "1", "a non-configurable property accepts the same value");
+fails("var o = {}; Object.defineProperty(o, \"x\", {value: 1}); Object.defineProperty(o, \"x\", {writable: true});", "TypeError", "a non-writable property cannot become writable");
+fails("var o = {}; Object.defineProperty(o, \"x\", {value: 1}); Object.defineProperty(o, \"x\", {enumerable: true});", "TypeError", "a non-configurable property cannot become enumerable");
+check("var o = {}; Object.defineProperty(o, \"x\", {value: 1, configurable: true}); Object.defineProperty(o, \"x\", {value: 2}); return [o.x, Object.getOwnPropertyDescriptor(o, \"x\").writable, Object.getOwnPropertyDescriptor(o, \"x\").configurable];", "[2,false,true]", "a configurable property can be redefined and keeps the attributes left out");
+check("var o = {}; Object.defineProperty(o, \"x\", {value: 1, configurable: true}); Object.defineProperty(o, \"x\", {get: function () { return 2; }, configurable: true}); return [o.x, o.hasOwnProperty(\"x\"), Object.getOwnPropertyDescriptor(o, \"x\").hasOwnProperty(\"value\")];", "[2,true,false]", "a configurable data property becomes an accessor");
+check("var o = {}; Object.defineProperty(o, \"x\", {get: function () { return 1; }, configurable: true}); Object.defineProperty(o, \"x\", {value: 5, configurable: true}); return [o.x, Object.getOwnPropertyDescriptor(o, \"x\").hasOwnProperty(\"get\")];", "[5,false]", "a configurable accessor becomes a data property");
+fails("var o = {}; Object.defineProperty(o, \"x\", {get: function () { return 1; }}); Object.defineProperty(o, \"x\", {value: 2}); return o.x;", "TypeError", "a non-configurable accessor cannot become a data property");
+fails("Object.defineProperty({}, \"x\", {value: 1, get: function () { return 1; }});", "TypeError", "a descriptor with both accessors and a value throws");
+fails("Object.defineProperty(1, \"x\", {value: 1});", "TypeError", "defineProperty on a primitive throws");
+
+// Accessors: get and set run with the receiver as this, and default to non-enumerable and
+// non-configurable.
+check("var o = { _v: 1 }; Object.defineProperty(o, \"v\", {get: function () { return this._v * 2; }, set: function (x) { this._v = x; }}); o.v = 5; return [o.v, o._v];", "[10,5]", "an accessor's getter and setter run with the receiver as this");
+check("var o = {}; Object.defineProperty(o, \"x\", {get: function () { return 7; }}); return [o.x, Object.keys(o).length, o.propertyIsEnumerable(\"x\"), Object.getOwnPropertyDescriptor(o, \"x\").enumerable, Object.getOwnPropertyDescriptor(o, \"x\").configurable, typeof Object.getOwnPropertyDescriptor(o, \"x\").get];", "[7,0,false,false,false,\"function\"]", "an accessor defaults to non-enumerable and non-configurable");
+check("var o = {}; Object.defineProperty(o, \"x\", {get: function () { return 1; }}); o.x = 9; return o.x;", "1", "a sloppy write to a getter-only accessor is ignored");
+fails("\"use strict\"; var o = {}; Object.defineProperty(o, \"x\", {get: function () { return 1; }}); o.x = 2; return o.x;", "TypeError", "a strict write to a getter-only accessor throws");
+check("var o = {}; var seen = 0; Object.defineProperty(o, \"x\", {set: function (v) { seen = v; }}); o.x = 4; return [o.x, seen];", "[null,4]", "a setter-only accessor reads as undefined");
+check("var o = {n: 10}; Object.defineProperty(o, \"double\", {get: function () { return this.n * 2; }, enumerable: true}); return o.double;", "20", "an own getter reads the receiver's fields");
+check("var o = {n: 0}; Object.defineProperty(o, \"v\", {set: function (x) { this.n = x + 1; }, configurable: true}); o.v = 4; return o.n;", "5", "an own setter writes the receiver's fields");
+check("var proto = {}; Object.defineProperty(proto, \"x\", {get: function () { return this.y; }, set: function (v) { this.y = v; }, configurable: true}); var o = Object.create(proto); o.y = 3; var a = o.x; o.x = 8; return [a, o.y, o.hasOwnProperty(\"x\")];", "[3,8,false]", "an inherited accessor runs with the receiver as this");
+check("var g = function () { return 1; }; var o = {}; Object.defineProperty(o, \"x\", {get: g}); Object.defineProperty(o, \"x\", {get: g}); return o.x;", "1", "a non-configurable accessor accepts the same getter");
+fails("var o = {}; Object.defineProperty(o, \"x\", {get: function () { return 1; }}); Object.defineProperty(o, \"x\", {get: function () { return 2; }}); return o.x;", "TypeError", "a non-configurable accessor refuses a different getter");
+fails("var o = {}; Object.defineProperty(o, \"x\", {get: function () { throw new RangeError(\"boom\"); }}); return o.x;", "RangeError", "a getter's throw reaches the reader");
+check("var o = {}; Object.defineProperty(o, \"x\", {get: function () { return 1; }}); return [o.hasOwnProperty(\"x\"), Object.hasOwn(o, \"x\"), \"x\" in o];", "[true,true,true]", "hasOwnProperty, Object.hasOwn and in see an accessor");
+check("var o = {}; Object.defineProperty(o, \"x\", {get: function () { return 1; }, enumerable: true}); Object.defineProperty(o, \"y\", {get: function () { return 1; }}); return [o.propertyIsEnumerable(\"x\"), o.propertyIsEnumerable(\"y\")];", "[true,false]", "propertyIsEnumerable honours an accessor's enumerable attribute");
+
+// defineProperties: every enumerable own descriptor is applied.
+check("var o = {}; Object.defineProperties(o, {a: {value: 1, enumerable: true}, b: {get: function () { return 2; }, enumerable: true}}); return [o.a, o.b, Object.keys(o)];", "[1,2,[\"a\",\"b\"]]", "defineProperties applies data and accessor descriptors");
+check("var o = {}; var descs = {a: {value: 1, enumerable: true}}; Object.defineProperty(descs, \"b\", {value: {value: 2}, enumerable: false}); Object.defineProperties(o, descs); return [o.a, o.hasOwnProperty(\"b\")];", "[1,false]", "defineProperties skips a non-enumerable descriptor");
+
+// getOwnPropertyDescriptor: the four data fields, or get/set with enumerable and configurable.
+check("var o = {a: 1}; var d = Object.getOwnPropertyDescriptor(o, \"a\"); return [d.value, d.writable, d.enumerable, d.configurable];", "[1,true,true,true]", "an assigned property reports all three attributes true");
+check("return Object.getOwnPropertyDescriptor({}, \"x\");", "null", "a missing property has no descriptor");
+check("var g = function () { return 1; }; var o = {}; Object.defineProperty(o, \"x\", {get: g, enumerable: true}); var d = Object.getOwnPropertyDescriptor(o, \"x\"); return [d.get === g, d.set, d.enumerable, d.configurable, d.hasOwnProperty(\"value\"), d.hasOwnProperty(\"writable\")];", "[true,null,true,false,false,false]", "an accessor descriptor carries get and set, not value and writable");
+check("var d = Object.getOwnPropertyDescriptor([1, 2], \"length\"); return [d.value, d.writable, d.enumerable, d.configurable];", "[2,true,false,false]", "an array's length is writable, non-enumerable and non-configurable");
+check("var d = Object.getOwnPropertyDescriptor([7], \"0\"); return [d.value, d.writable, d.enumerable, d.configurable];", "[7,true,true,true]", "an array index reports all three attributes true");
+check("var d = Object.getOwnPropertyDescriptor(\"ab\", \"0\"); return [d.value, d.writable, d.enumerable, d.configurable];", "[\"a\",false,true,false]", "a string index is non-writable and non-configurable");
+check("var d = Object.getOwnPropertyDescriptor(\"ab\", \"length\"); return [d.value, d.writable, d.enumerable, d.configurable];", "[2,false,false,false]", "a string's length is non-writable, non-enumerable and non-configurable");
+fails("return Object.getOwnPropertyDescriptor(null, \"x\");", "TypeError", "getOwnPropertyDescriptor on null throws");
+
+// Arrays: defineProperty on an index and on length.
+check("var a = [1, 2]; Object.defineProperty(a, \"0\", {value: 5, writable: false}); a[0] = 9; return [a[0], a.length, Object.keys(a)];", "[5,2,[\"0\",\"1\"]]", "an array index can be made non-writable");
+check("var a = [1, 2]; Object.defineProperty(a, \"length\", {writable: false}); a.length = 5; return a.length;", "2", "a non-writable array length ignores a sloppy write");
+check("var a = [1, 2, 3]; Object.defineProperty(a, \"length\", {value: 1}); return [a.length, a[0], a[1]];", "[1,1,null]", "defineProperty can shrink an array through length");
+fails("Object.defineProperty([], \"length\", {enumerable: true});", "TypeError", "an array's length cannot become enumerable");
+
+// Enumerability across the reads that walk own properties.
+check("var o = {a: 1}; Object.defineProperty(o, \"b\", {value: 2, enumerable: false}); Object.defineProperty(o, \"c\", {value: 3, enumerable: true}); return [Object.keys(o), Object.values(o), Object.entries(o)];", "[[\"a\",\"c\"],[1,3],[[\"a\",1],[\"c\",3]]]", "keys, values and entries skip non-enumerable properties");
+check("var o = {}; Object.defineProperty(o, \"x\", {get: function () { return 5; }, enumerable: true}); return [Object.keys(o), Object.values(o), Object.entries(o)];", "[[\"x\"],[5],[[\"x\",5]]]", "keys, values and entries invoke an enumerable getter");
+check("var o = {a: 1}; Object.defineProperty(o, \"b\", {value: 2}); Object.defineProperty(o, \"c\", {get: function () { return 3; }}); return Object.getOwnPropertyNames(o);", "[\"a\",\"b\",\"c\"]", "getOwnPropertyNames lists non-enumerable properties and accessors");
+check("return Object.getOwnPropertyNames([1, 2]);", "[\"0\",\"1\",\"length\"]", "getOwnPropertyNames lists an array's indices and length");
+check("var o = {a: 1}; Object.defineProperty(o, \"b\", {value: 2, enumerable: false}); Object.defineProperty(o, \"c\", {value: 3, enumerable: true}); var ks = []; for (var k in o) { ks.push(k); } return ks;", "[\"a\",\"c\"]", "for-in skips non-enumerable properties");
+check("var a = [1, 2]; Object.defineProperty(a, \"0\", {value: 1, enumerable: false, configurable: true}); return [Object.keys(a), Object.values(a), Object.getOwnPropertyNames(a)];", "[[\"1\"],[2],[\"0\",\"1\",\"length\"]]", "an array index can be made non-enumerable");
+check("var a = [1, 2]; Object.defineProperty(a, \"0\", {value: 1, enumerable: false, configurable: true}); var ks = []; for (var k in a) { ks.push(k); } return ks;", "[\"1\"]", "for-in skips a non-enumerable array index");
+check("var a = [1, 2]; Object.defineProperty(a, \"1\", {get: function () { return 7; }, enumerable: true, configurable: true}); return [Object.values(a), JSON.stringify(a)];", "[[1,7],\"[1,7]\"]", "values and JSON.stringify invoke an array index's getter");
+check("return Object.entries([1, 2]);", "[[\"0\",1],[\"1\",2]]", "entries pairs an array's indices with their values");
+check("var src = {}; Object.defineProperty(src, \"hidden\", {value: 1, enumerable: false}); Object.defineProperty(src, \"shown\", {get: function () { return 2; }, enumerable: true}); var t = Object.assign({}, src); return [Object.keys(t), t.shown, t.hidden];", "[[\"shown\"],2,null]", "assign copies enumerable own properties and invokes getters");
+check("var o = {a: 1}; Object.defineProperty(o, \"b\", {value: 2, enumerable: false}); Object.defineProperty(o, \"c\", {get: function () { return 3; }, enumerable: true}); return JSON.stringify(o);", "\"{\\\"a\\\":1,\\\"c\\\":3}\"", "JSON.stringify writes enumerable own properties and invokes getters");
+check("var a = [1, 2]; Object.defineProperty(a, \"0\", {get: function () { return 9; }, enumerable: true, configurable: true}); return JSON.stringify(a);", "\"[9,2]\"", "JSON.stringify invokes an array index's getter");
+fails("return Object.keys(null);", "TypeError", "Object.keys on null throws");
+fails("return Object.assign(null, {a: 1});", "TypeError", "Object.assign on a null target throws");
+
+// Built-in methods and constants are non-enumerable, the way the reference defines them.
+check("return [Object.keys(Math).length, Object.keys(JSON).length, Object.keys(Array.prototype).length, Object.keys(Object.prototype).length];", "[0,0,0,0]", "built-in methods and constants are non-enumerable");
+check("return [Object.keys(Object).length, Object.keys(Array).length];", "[0,0]", "built-in constructor statics are non-enumerable");
+check("var o = {a: 1}; var ks = []; for (var k in o) { ks.push(k); } return ks;", "[\"a\"]", "for-in over a plain object lists only its own keys");
