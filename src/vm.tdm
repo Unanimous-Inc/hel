@@ -537,7 +537,7 @@ export fn get_index(rt: Rt, obj: any, key: any): any {
     if (obj is HObj) {
       const o = obj as HObj;
       if (o.brand == "array") {
-        if (n >= 0 && n < o.items.length) {
+        if (n >= 0 && n < o.items.length && !is_hole(o, n)) {
           return o.items[n];
         }
         return get_prop(rt, obj, to_string(rt.heap, key));
