@@ -287,7 +287,11 @@ array-like receiver — an object with a `length` and indexed properties, or a s
 reference defines them. Properties carry descriptors and accessors, built-in methods are
 non-enumerable, and array holes — an elided literal element, a deleted slot, a slot a growing length
 left — are preserved: they are in the `length` but have no property, the methods skip them and
-`Object.keys` does not list them. What remains: `Symbol.isConcatSpreadable` and `Symbol.species` are
+`Object.keys` does not list them. A hole still reads through the prototype chain, so with
+`Array.prototype[4] = 5` an array with no element 4 answers 5 to `a[4]`, `"4" in a` and the
+methods, and a callback argument that is neither a function nor `undefined` throws `TypeError`
+before any element is visited (`map`, `filter`, `forEach`, `some`, `find`, `reduce`, `flatMap`,
+`sort`'s comparator and `Array.from`'s mapfn). What remains: `Symbol.isConcatSpreadable` and `Symbol.species` are
 not supported, and `keys`, `values` and `entries` answer arrays rather than iterators. The
 fractional-index crash that used to abort the slice directory is fixed: `norm_index` truncates
 toward zero before clamping, so `[1,2,3].slice(0.5, 2.5)` answers instead of aborting. An array's own
