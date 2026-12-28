@@ -324,11 +324,39 @@ fn proto_accessor(rt: Rt, o: HObj, key: string): any {
   return null;
 }
 
+// A write to a non-writable property is ignored in sloppy mode and a TypeError in strict mode.
+fn refuse_write(rt: Rt, key: string): void {
+  if (rt.strict) {
+    throw new JsThrow(make_error(rt.heap, "TypeError", "Cannot assign to read only property '" + key + "'"));
+  }
+}
+
+// True when the prototype chain holds a non-writable data property for `key`, which blocks the
+// write before an own property is created.
+fn proto_readonly(rt: Rt, o: HObj, key: string): boolean {
+  let p: any = o.proto;
+  if (p == null && o.brand == "array") {
+    p = array_proto(rt);
+  }
+  while (p is HObj) {
+    const po = p as HObj;
+    if (po.props.has(key)) {
+      return !attr_of(po, key, "writable");
+    }
+    p = po.proto;
+  }
+  return false;
+}
+
 export fn set_prop(rt: Rt, obj: any, key: string, value: any): void {
   if (obj is HObj) {
     const o = obj as HObj;
     if (o.brand == "array") {
       if (key == "length") {
+        if (has_attr(o, "length") && !attr_of(o, "length", "writable")) {
+          refuse_write(rt, key);
+          return;
+        }
         const n = to_number(rt.heap, value);
         if (!valid_array_length(n)) {
           throw new JsThrow(make_error(rt.heap, "RangeError", "Invalid array length"));
@@ -356,6 +384,10 @@ export fn set_prop(rt: Rt, obj: any, key: string, value: any): void {
         return;
       }
       if (is_index_key(key)) {
+        if (has_attr(o, key) && !attr_of(o, key, "writable")) {
+          refuse_write(rt, key);
+          return;
+        }
         const i = Number(key);
         while (o.items.length <= i) {
           o.items.push(undefined);
@@ -363,9 +395,21 @@ export fn set_prop(rt: Rt, obj: any, key: string, value: any): void {
         o.items[i] = value;
         return;
       }
+      if (o.props.has(key)) {
+        if (!attr_of(o, key, "writable")) {
+          refuse_write(rt, key);
+          return;
+        }
+        o.props.set(key, value);
+        return;
+      }
       const pa = proto_accessor(rt, o, key);
       if (pa != null) {
         call_setter(rt, pa, obj, value);
+        return;
+      }
+      if (proto_readonly(rt, o, key)) {
+        refuse_write(rt, key);
         return;
       }
       o.props.set(key, value);
@@ -375,9 +419,21 @@ export fn set_prop(rt: Rt, obj: any, key: string, value: any): void {
       call_setter(rt, o.accessors.get(key), obj, value);
       return;
     }
+    if (o.props.has(key)) {
+      if (!attr_of(o, key, "writable")) {
+        refuse_write(rt, key);
+        return;
+      }
+      o.props.set(key, value);
+      return;
+    }
     const pa = proto_accessor(rt, o, key);
     if (pa != null) {
       call_setter(rt, pa, obj, value);
+      return;
+    }
+    if (proto_readonly(rt, o, key)) {
+      refuse_write(rt, key);
       return;
     }
     o.props.set(key, value);
