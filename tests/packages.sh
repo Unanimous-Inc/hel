@@ -195,8 +195,16 @@ esac
 before=$(requests)
 out=$("$hel" install hello-pkg@1.0.0 --registry "$registry" --store "$store" --lock "$work/hello.lock")
 case "$out" in
-  *'"cached":true'*'"lock_honoured":true'*'"lock_written":false'*) ;;
+  *'"cached":true'*) ;;
+  *) fail "the second install did not hit the store: $out" ;;
+esac
+case "$out" in
+  *'"lock_honoured":true'*) ;;
   *) fail "the second install did not honour the lock: $out" ;;
+esac
+case "$out" in
+  *'"lock_written":false'*) ;;
+  *) fail "a lock-honoured install rewrote the lock: $out" ;;
 esac
 [ "$(requests)" -eq "$before" ] || fail "a lock-honoured install made a network request"
 
@@ -233,7 +241,7 @@ case "$out" in
 esac
 [ "$(packument_count hello-pkg)" -eq "$pack_before" ] || fail "a lock-honoured refetch asked for the packument"
 [ "$(requests)" -gt "$requests_before" ] || fail "a tampered store entry was not refetched"
-grep -q 'hello hel' "$entry_path" || fail "the store entry was not rewritten after the refetch"
+grep -q 'function greet' "$entry_path" || fail "the store entry was not rewritten after the refetch"
 
 # ---- 4. a range resolves to the highest satisfying version, then the lock pins it ------------
 
