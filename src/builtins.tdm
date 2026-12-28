@@ -889,14 +889,57 @@ fn array_create_len(rt: any, n: number): void {
   }
 }
 
+// A numbered property an array does not own but inherits (Array.prototype[4]): a hole is not a
+// property, so HasProperty walks past it to the prototype chain.
+fn proto_has_index(rt: any, o: HObj, i: number): boolean {
+  let p: any = o.proto;
+  if (p == null && o.brand == "array") {
+    p = array_proto(rt);
+  }
+  while (p is HObj) {
+    const po = p as HObj;
+    if (po.accessors != null && po.accessors.has(String(i))) {
+      return true;
+    }
+    if (po.props.has(String(i))) {
+      return true;
+    }
+    p = po.proto;
+  }
+  return false;
+}
+
+fn proto_get_index(rt: any, o: HObj, i: number): any {
+  let p: any = o.proto;
+  if (p == null && o.brand == "array") {
+    p = array_proto(rt);
+  }
+  while (p is HObj) {
+    const po = p as HObj;
+    if (po.accessors != null && po.accessors.has(String(i))) {
+      const acc = po.accessors.get(String(i));
+      const g = acc.get("get");
+      if (is_callable(g)) {
+        return rt.invoke(rt, g, o, []);
+      }
+      return undefined;
+    }
+    if (po.props.has(String(i))) {
+      return po.props.get(String(i));
+    }
+    p = po.proto;
+  }
+  return undefined;
+}
+
 fn get_el(rt: any, v: any, i: number): any {
   if (v is HObj) {
     const o = v as HObj;
     if (o.brand == "array" || o.brand == "iter") {
-      if (i >= 0 && i < o.items.length) {
+      if (i >= 0 && i < o.items.length && !is_hole(o, i)) {
         return o.items[i];
       }
-      return undefined;
+      return proto_get_index(rt, o, i);
     }
     return obj_get(rt, o, String(i));
   }
@@ -980,10 +1023,10 @@ fn has_el(rt: any, v: any, i: number): boolean {
   if (v is HObj) {
     const o = v as HObj;
     if (o.brand == "array" || o.brand == "iter") {
-      if (i < 0 || i >= o.items.length) {
-        return false;
+      if (i >= 0 && i < o.items.length && !is_hole(o, i)) {
+        return true;
       }
-      return !is_hole(o, i);
+      return proto_has_index(rt, o, i);
     }
     return obj_has(rt, o, String(i));
   }
