@@ -1,0 +1,668 @@
+// src/resolver.tdm -- resolving install requests over the catalog into a locked graph.
+//
+// The resolver works on the registry's packuments: every published version with its dist
+// integrity and its dependency ranges. It picks one version per package name (highest that
+// satisfies every range in the graph), backtracks when a choice makes another range impossible,
+// and then checks and stores each package in the shared store. The result is pinned in a
+// deterministic hel.lock; a later run whose roots match that lock reads the lock and never asks
+// the catalog again.
+
+import {
+  InstallOptions, Package, PackageIssue, parse_request, fetch_packument, packument_version,
+  fetch_package, store_lookup, dist_of, parse_integrity,
+} from "./packages.tdm";
+import {
+  parse_version, parse_range, range_ok, compare_versions, version_text, SemVer, RangeSet,
+} from "./semver.tdm";
+
+export class Request {
+  spec: string = "";
+  name: string = "";
+  range: string = "";
+}
+
+export class Graph {
+  specs: string[] = [];
+  roots: number[] = [];
+  packages: Package[] = [];
+  lock_path: string = "";
+  lock_written: boolean = false;
+  lock_honoured: boolean = false;
+}
+
+export fn requests_for(specs: string[]): Request[] {
+  const out: Request[] = [];
+  let i = 0;
+  while (i < specs.length) {
+    const spec = specs[i];
+    const parts = parse_request(spec);
+    const r = new Request();
+    r.spec = spec;
+    r.name = parts[0];
+    r.range = parts[1];
+    out.push(r);
+    i = i + 1;
+  }
+  return out;
+}
+
+// ---- catalog helpers --------------------------------------------------------------------------
+
+fn versions_of(packument: any): string[] {
+  const out: string[] = [];
+  if (packument == null) {
+    return out;
+  }
+  const versions: any = packument["versions"];
+  if (versions == undefined || versions == null) {
+    return out;
+  }
+  const keys = Object.keys(versions);
+  let i = 0;
+  while (i < keys.length) {
+    const raw = String(keys[i]);
+    if (parse_version(raw) != null) {
+      out.push(raw);
+    }
+    i = i + 1;
+  }
+  return out;
+}
+
+fn sort_desc_versions(versions: string[]): void {
+  // insertion sort, highest first; manifests are small and the order is part of determinism
+  let i = 1;
+  while (i < versions.length) {
+    const key = versions[i];
+    const kv = parse_version(key) as SemVer;
+    let j = i - 1;
+    while (j >= 0 && compare_versions(parse_version(versions[j]) as SemVer, kv) < 0) {
+      versions[j + 1] = versions[j];
+      j = j - 1;
+    }
+    versions[j + 1] = key;
+    i = i + 1;
+  }
+}
+
+fn satisfying_versions(packument: any, ranges: string[]): string[] {
+  const out: string[] = [];
+  const versions = versions_of(packument);
+  let i = 0;
+  while (i < versions.length) {
+    const v = parse_version(versions[i]) as SemVer;
+    let ok = true;
+    let k = 0;
+    while (k < ranges.length) {
+      const rs: any = parse_range(ranges[k]);
+      if (rs == null || !range_ok(rs as RangeSet, v)) {
+        ok = false;
+        break;
+      }
+      k = k + 1;
+    }
+    if (ok) {
+      out.push(versions[i]);
+    }
+    i = i + 1;
+  }
+  sort_desc_versions(out);
+  return out;
+}
+
+fn packument_for(catalog: any, name: string, opt: InstallOptions): any {
+  if (catalog.has(name)) {
+    return catalog.get(name);
+  }
+  if (opt.offline) {
+    throw new PackageIssue("cache miss for " + name + " and offline mode is on");
+  }
+  const doc = fetch_packument(opt, name);
+  catalog.set(name, doc);
+  return doc;
+}
+
+// ---- the solver -------------------------------------------------------------------------------
+
+fn clone_constraints(src: any): any {
+  const out = new Map();
+  for (const key of src.keys()) {
+    const list: string[] = [];
+    const old: string[] = src.get(key);
+    let i = 0;
+    while (i < old.length) {
+      list.push(old[i]);
+      i = i + 1;
+    }
+    out.set(key, list);
+  }
+  return out;
+}
+
+fn clone_selected(src: any): any {
+  const out = new Map();
+  for (const key of src.keys()) {
+    out.set(key, src.get(key));
+  }
+  return out;
+}
+
+fn sorted_keys(m: any): string[] {
+  const names: string[] = [];
+  for (const key of m.keys()) {
+    names.push(String(key));
+  }
+  names.sort();
+  return names;
+}
+
+fn range_list_text(ranges: string[]): string {
+  let s = "";
+  let i = 0;
+  while (i < ranges.length) {
+    if (i > 0) {
+      s = s + " and ";
+    }
+    s = s + ranges[i];
+    i = i + 1;
+  }
+  return s;
+}
+
+fn solve_step(constraints: any, selected: any, opt: InstallOptions, catalog: any, diag: any): any {
+  const names = sorted_keys(constraints);
+  let pick = "";
+  let i = 0;
+  while (i < names.length) {
+    if (!selected.has(names[i])) {
+      pick = names[i];
+      break;
+    }
+    i = i + 1;
+  }
+  if (pick == "") {
+    // Every name has a choice; check each against every range that reached it.
+    i = 0;
+    while (i < names.length) {
+      const name = names[i];
+      const v = parse_version(String(selected.get(name)));
+      const ranges: string[] = constraints.get(name);
+      let k = 0;
+      while (k < ranges.length) {
+        const rs: any = parse_range(ranges[k]);
+        if (v == null || rs == null || !range_ok(rs as RangeSet, v as SemVer)) {
+          return null;
+        }
+        k = k + 1;
+      }
+      i = i + 1;
+    }
+    return selected;
+  }
+  const ranges: string[] = constraints.get(pick);
+  const doc = packument_for(catalog, pick, opt);
+  const candidates = satisfying_versions(doc, ranges);
+  if (candidates.length == 0) {
+    if (!diag.has("message")) {
+      diag.set("message", "no version of " + pick + " satisfies " + range_list_text(ranges));
+    }
+    return null;
+  }
+  let ci = 0;
+  while (ci < candidates.length) {
+    const ver_text = candidates[ci];
+    const meta = packument_version(doc, ver_text);
+    const next_selected = clone_selected(selected);
+    next_selected.set(pick, ver_text);
+    const next_constraints = clone_constraints(constraints);
+    let ok = meta != null;
+    if (ok) {
+      const deps: any = meta["dependencies"];
+      if (deps != undefined && deps != null) {
+        const dep_names = Object.keys(deps);
+        dep_names.sort();
+        let di = 0;
+        while (di < dep_names.length && ok) {
+          const dname = String(dep_names[di]);
+          const drange = String(deps[dname]);
+          const rs: any = parse_range(drange);
+          if (rs == null) {
+            ok = false;
+            break;
+          }
+          let list: string[] = next_constraints.get(dname);
+          if (list == undefined) {
+            list = [];
+            next_constraints.set(dname, list);
+          }
+          list.push(drange);
+          if (next_selected.has(dname)) {
+            const dv = parse_version(String(next_selected.get(dname)));
+            if (dv == null || !range_ok(rs as RangeSet, dv as SemVer)) {
+              if (!diag.has("message")) {
+                diag.set(
+                  "message",
+                  "no version of " + dname + " satisfies both the graph's choices and " + drange + " (from " + pick + "@" + ver_text + ")"
+                );
+              }
+              ok = false;
+            }
+          }
+          di = di + 1;
+        }
+      }
+    }
+    if (ok) {
+      const solved = solve_step(next_constraints, next_selected, opt, catalog, diag);
+      if (solved != null) {
+        return solved;
+      }
+    }
+    ci = ci + 1;
+  }
+  return null;
+}
+
+// ---- graph assembly ---------------------------------------------------------------------------
+
+fn find_package_index(pkgs: Package[], name: string): number {
+  let i = 0;
+  while (i < pkgs.length) {
+    if (pkgs[i].name == name) {
+      return i;
+    }
+    i = i + 1;
+  }
+  return -1;
+}
+
+fn validate_edges(pkgs: Package[], versions_by_name: any): void {
+  let i = 0;
+  while (i < pkgs.length) {
+    const p = pkgs[i];
+    const deps: any = p.deps;
+    if (deps != undefined && deps != null) {
+      const names = Object.keys(deps);
+      names.sort();
+      let k = 0;
+      while (k < names.length) {
+        const dname = String(names[k]);
+        const drange = String(deps[dname]);
+        const target_version: any = versions_by_name.get(dname);
+        if (target_version === undefined) {
+          throw new PackageIssue("cannot resolve dependencies: " + p.name + "@" + p.version + " requires " + dname + " " + drange + ", which is not in the graph");
+        }
+        const rs: any = parse_range(drange);
+        const dv = parse_version(String(target_version));
+        if (rs == null || dv == null || !range_ok(rs as RangeSet, dv as SemVer)) {
+          throw new PackageIssue(
+            "cannot resolve dependencies: " + p.name + "@" + p.version + " requires " + dname + " " + drange + " but the graph chose " + String(target_version)
+          );
+        }
+        k = k + 1;
+      }
+    }
+    i = i + 1;
+  }
+}
+
+fn roots_for(requests: Request[], pkgs: Package[]): number[] {
+  const roots: number[] = [];
+  let i = 0;
+  while (i < requests.length) {
+    const idx = find_package_index(pkgs, requests[i].name);
+    if (idx < 0) {
+      throw new PackageIssue("cannot resolve dependencies: root " + requests[i].spec + " is not in the graph");
+    }
+    roots.push(idx);
+    i = i + 1;
+  }
+  return roots;
+}
+
+fn ensure_from_catalog(opt: InstallOptions, name: string, version: string, integrity: string, tarball: string): Package {
+  const hit: any = store_lookup(opt, name, version, integrity);
+  if (hit != null) {
+    return hit as Package;
+  }
+  if (opt.offline) {
+    throw new PackageIssue("cache miss for " + name + "@" + version + " and offline mode is on");
+  }
+  return fetch_package(name, version, integrity, tarball, opt);
+}
+
+// ---- the lockfile -----------------------------------------------------------------------------
+
+fn deps_json(deps: any): string {
+  if (deps == undefined || deps == null) {
+    return "{}";
+  }
+  const names = Object.keys(deps);
+  names.sort();
+  let s = "{";
+  let i = 0;
+  while (i < names.length) {
+    if (i > 0) {
+      s = s + ", ";
+    }
+    s = s + JSON.stringify(String(names[i])) + ": " + JSON.stringify(String(deps[names[i]]));
+    i = i + 1;
+  }
+  return s + "}";
+}
+
+fn lock_text(requests: Request[], pkgs: Package[]): string {
+  let s = "{\n  \"lockfile\": 1,\n  \"roots\": [\n";
+  let i = 0;
+  const sorted_requests: Request[] = [];
+  i = 0;
+  while (i < requests.length) {
+    sorted_requests.push(requests[i]);
+    i = i + 1;
+  }
+  // insertion sort the roots by spec for a stable lock however the script orders its calls
+  i = 1;
+  while (i < sorted_requests.length) {
+    const key = sorted_requests[i];
+    let j = i - 1;
+    while (j >= 0 && sorted_requests[j].spec > key.spec) {
+      sorted_requests[j + 1] = sorted_requests[j];
+      j = j - 1;
+    }
+    sorted_requests[j + 1] = key;
+    i = i + 1;
+  }
+  i = 0;
+  while (i < sorted_requests.length) {
+    const r = sorted_requests[i];
+    const idx = find_package_index(pkgs, r.name);
+    if (idx < 0) {
+      throw new PackageIssue("cannot write lock: root " + r.spec + " is not in the graph");
+    }
+    const p = pkgs[idx];
+    if (i > 0) {
+      s = s + ",\n";
+    }
+    s = s + "    {\"spec\": " + JSON.stringify(r.spec) + ", \"name\": " + JSON.stringify(p.name) +
+        ", \"version\": " + JSON.stringify(p.version) + ", \"integrity\": " + JSON.stringify(p.integrity) + "}";
+    i = i + 1;
+  }
+  s = s + "\n  ],\n  \"packages\": [\n";
+  i = 0;
+  while (i < pkgs.length) {
+    const p = pkgs[i];
+    if (i > 0) {
+      s = s + ",\n";
+    }
+    s = s + "    {\"name\": " + JSON.stringify(p.name) + ", \"version\": " + JSON.stringify(p.version) +
+        ", \"integrity\": " + JSON.stringify(p.integrity) + ", \"tarball\": " + JSON.stringify(p.tarball) +
+        ", \"entry\": " + JSON.stringify(p.entry) + ", \"dependencies\": " + deps_json(p.deps) + "}";
+    i = i + 1;
+  }
+  s = s + "\n  ]\n}\n";
+  return s;
+}
+
+fn lock_package_map(doc: any): any {
+  const map = new Map();
+  const list: any = doc["packages"];
+  if (list == undefined || list == null) {
+    return map;
+  }
+  let i = 0;
+  while (i < list.length) {
+    const entry: any = list[i];
+    const name_any: any = entry["name"];
+    const ver_any: any = entry["version"];
+    if (name_any == undefined || ver_any == undefined) {
+      return null;
+    }
+    const name = String(name_any);
+    if (map.has(name)) {
+      return null;
+    }
+    map.set(name, entry);
+    i = i + 1;
+  }
+  return map;
+}
+
+fn lock_matches(doc: any, requests: Request[]): boolean {
+  if (doc == null) {
+    return false;
+  }
+  if (Number(doc["lockfile"]) != 1) {
+    return false;
+  }
+  const root_list: any = doc["roots"];
+  const pkg_list: any = doc["packages"];
+  if (root_list == undefined || root_list == null || pkg_list == undefined || pkg_list == null) {
+    return false;
+  }
+  if (root_list.length != requests.length) {
+    return false;
+  }
+  const by_name: any = lock_package_map(doc);
+  if (by_name == null) {
+    return false;
+  }
+  let i = 0;
+  while (i < requests.length) {
+    const r = requests[i];
+    let found = false;
+    let k = 0;
+    while (k < root_list.length) {
+      const root: any = root_list[k];
+      if (String(root["spec"]) == r.spec) {
+        if (String(root["name"]) != r.name) {
+          return false;
+        }
+        const rv: any = root["version"];
+        const rs: any = parse_range(r.range);
+        const sv = parse_version(String(rv));
+        if (rv == undefined || rs == null || sv == null || !range_ok(rs as RangeSet, sv as SemVer)) {
+          return false;
+        }
+        if (!by_name.has(r.name)) {
+          return false;
+        }
+        const pkg: any = by_name.get(r.name);
+        if (String(pkg["version"]) != String(rv) || String(pkg["integrity"]) != String(root["integrity"])) {
+          return false;
+        }
+        found = true;
+        break;
+      }
+      k = k + 1;
+    }
+    if (!found) {
+      return false;
+    }
+    i = i + 1;
+  }
+  // Every package must be complete and every edge must be satisfied by the lock's own versions.
+  i = 0;
+  while (i < pkg_list.length) {
+    const pkg: any = pkg_list[i];
+    const name_any: any = pkg["name"];
+    const ver_any: any = pkg["version"];
+    const integ_any: any = pkg["integrity"];
+    const tar_any: any = pkg["tarball"];
+    const entry_any: any = pkg["entry"];
+    if (name_any == undefined || ver_any == undefined || integ_any == undefined || tar_any == undefined || entry_any == undefined) {
+      return false;
+    }
+    if (parse_version(String(ver_any)) == null) {
+      return false;
+    }
+    try {
+      parse_integrity(String(integ_any));
+    } catch (e) {
+      return false;
+    }
+    const deps: any = pkg["dependencies"];
+    if (deps != undefined && deps != null) {
+      const dnames = Object.keys(deps);
+      let d = 0;
+      while (d < dnames.length) {
+        const dname = String(dnames[d]);
+        const drange = String(deps[dname]);
+        const rs: any = parse_range(drange);
+        if (rs == null || !by_name.has(dname)) {
+          return false;
+        }
+        const dep_pkg: any = by_name.get(dname);
+        const dv = parse_version(String(dep_pkg["version"]));
+        if (dv == null || !range_ok(rs as RangeSet, dv as SemVer)) {
+          return false;
+        }
+        d = d + 1;
+      }
+    }
+    i = i + 1;
+  }
+  return true;
+}
+
+fn graph_from_lock(requests: Request[], doc: any, opt: InstallOptions, lock_path: string): Graph {
+  const pkg_list: any = doc["packages"];
+  const entries: any[] = [];
+  let i = 0;
+  while (i < pkg_list.length) {
+    entries.push(pkg_list[i]);
+    i = i + 1;
+  }
+  // sort by name so module indices are deterministic
+  i = 1;
+  while (i < entries.length) {
+    const key = entries[i];
+    let j = i - 1;
+    while (j >= 0 && String(entries[j]["name"]) > String(key["name"])) {
+      entries[j + 1] = entries[j];
+      j = j - 1;
+    }
+    entries[j + 1] = key;
+    i = i + 1;
+  }
+  const pkgs: Package[] = [];
+  const versions_by_name: any = new Map();
+  i = 0;
+  while (i < entries.length) {
+    const e: any = entries[i];
+    const name = String(e["name"]);
+    const version = String(e["version"]);
+    const integrity = String(e["integrity"]);
+    const tarball = String(e["tarball"]);
+    const pkg = ensure_from_catalog(opt, name, version, integrity, tarball);
+    const deps: any = e["dependencies"];
+    if (deps != undefined && deps != null) {
+      pkg.deps = deps;
+    }
+    pkgs.push(pkg);
+    versions_by_name.set(name, version);
+    i = i + 1;
+  }
+  validate_edges(pkgs, versions_by_name);
+  const g = new Graph();
+  g.specs = [];
+  i = 0;
+  while (i < requests.length) {
+    g.specs.push(requests[i].spec);
+    i = i + 1;
+  }
+  g.roots = roots_for(requests, pkgs);
+  g.packages = pkgs;
+  g.lock_path = lock_path;
+  g.lock_written = false;
+  g.lock_honoured = true;
+  return g;
+}
+
+// ---- the entry point --------------------------------------------------------------------------
+
+fn resolve_fresh(requests: Request[], opt: InstallOptions, lock_path: string): Graph {
+  const constraints: any = new Map();
+  let i = 0;
+  while (i < requests.length) {
+    const r = requests[i];
+    let list: string[] = constraints.get(r.name);
+    if (list == undefined) {
+      list = [];
+      constraints.set(r.name, list);
+    }
+    list.push(r.range);
+    i = i + 1;
+  }
+  const catalog: any = new Map();
+  const diag: any = new Map();
+  const selected: any = solve_step(constraints, new Map(), opt, catalog, diag);
+  if (selected == null) {
+    let msg = String(diag.get("message"));
+    if (msg == "") {
+      msg = "the catalog has no version that satisfies every range";
+    }
+    throw new PackageIssue("cannot resolve dependencies: " + msg);
+  }
+  const names = sorted_keys(selected);
+  const pkgs: Package[] = [];
+  const versions_by_name: any = new Map();
+  i = 0;
+  while (i < names.length) {
+    const name = names[i];
+    const version = String(selected.get(name));
+    const doc = packument_for(catalog, name, opt);
+    const meta = packument_version(doc, version);
+    if (meta == null) {
+      throw new PackageIssue("cannot resolve dependencies: the catalog has no metadata for " + name + "@" + version);
+    }
+    const dist = dist_of(meta, name + "@" + version);
+    const pkg = ensure_from_catalog(opt, name, version, dist[0], dist[1]);
+    pkgs.push(pkg);
+    versions_by_name.set(name, version);
+    i = i + 1;
+  }
+  validate_edges(pkgs, versions_by_name);
+  const g = new Graph();
+  i = 0;
+  while (i < requests.length) {
+    g.specs.push(requests[i].spec);
+    i = i + 1;
+  }
+  g.roots = roots_for(requests, pkgs);
+  g.packages = pkgs;
+  g.lock_path = lock_path;
+  g.lock_honoured = false;
+  g.lock_written = false;
+  if (lock_path != "") {
+    const text = lock_text(requests, pkgs);
+    let old = "";
+    if (fs.exists(lock_path)) {
+      old = fs.readFile(lock_path);
+    }
+    if (old != text) {
+      fs.writeFile(lock_path, text);
+      g.lock_written = true;
+    }
+  }
+  return g;
+}
+
+export fn resolve(specs: string[], opt: InstallOptions, lock_path: string, relock: boolean): Graph {
+  const requests = requests_for(specs);
+  if (!relock && lock_path != "" && fs.exists(lock_path)) {
+    let doc: any = null;
+    try {
+      doc = JSON.parse(fs.readFile(lock_path));
+    } catch (e) {
+      doc = null;
+    }
+    if (doc != null && lock_matches(doc, requests)) {
+      return graph_from_lock(requests, doc, opt, lock_path);
+    }
+  }
+  if (opt.offline) {
+    const spec_text = specs.length > 0 ? specs[0] : "package";
+    throw new PackageIssue("cache miss for " + spec_text + " and offline mode is on (no matching lockfile)");
+  }
+  return resolve_fresh(requests, opt, lock_path);
+}
