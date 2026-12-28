@@ -751,6 +751,20 @@ export fn parse_float(text: string): number {
 
 // An array method's receiver is any array-like: a real array, an object with a `length` and indexed
 // properties, or a string. These helpers are the one place that reads and writes such a receiver.
+// The prototype object a primitive's properties are read through.
+fn primitive_proto(rt: any, v: any): any {
+  if (is_str(v)) {
+    return rt.heap.stringProto;
+  }
+  if (is_num(v)) {
+    return rt.heap.numberProto;
+  }
+  if (is_bool(v)) {
+    return rt.heap.booleanProto;
+  }
+  return null;
+}
+
 fn receiver(rt: any, v: any, method: string): any {
   if (is_nullish(v)) {
     fail(rt, "TypeError", "Array.prototype." + method + " called on null or undefined");
@@ -772,20 +786,6 @@ fn receiver(rt: any, v: any, method: string): any {
     }
   }
   return o;
-}
-
-// The prototype object a primitive's properties are read through.
-fn primitive_proto(rt: any, v: any): any {
-  if (is_str(v)) {
-    return rt.heap.stringProto;
-  }
-  if (is_num(v)) {
-    return rt.heap.numberProto;
-  }
-  if (is_bool(v)) {
-    return rt.heap.booleanProto;
-  }
-  return null;
 }
 
 fn obj_get(o: HObj, key: string): any {
