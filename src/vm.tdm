@@ -299,6 +299,15 @@ export fn get_prop(rt: Rt, obj: any, key: string): any {
   throw new JsThrow(make_error(rt.heap, "TypeError", "Cannot read properties of undefined (reading '" + key + "')"));
 }
 
+// An accessor property's setter, called with the receiver as `this`; a missing setter ignores the
+// write.
+fn call_setter(rt: Rt, acc: any, receiver: any, value: any): void {
+  const s = acc.get("set");
+  if (is_callable(s)) {
+    rt.invoke(rt, s, receiver, [value]);
+  }
+}
+
 export fn set_prop(rt: Rt, obj: any, key: string, value: any): void {
   if (obj is HObj) {
     const o = obj as HObj;
@@ -326,6 +335,10 @@ export fn set_prop(rt: Rt, obj: any, key: string, value: any): void {
         }
         return;
       }
+      if (o.accessors != null && o.accessors.has(key)) {
+        call_setter(rt, o.accessors.get(key), obj, value);
+        return;
+      }
       if (is_index_key(key)) {
         const i = Number(key);
         while (o.items.length <= i) {
@@ -335,6 +348,10 @@ export fn set_prop(rt: Rt, obj: any, key: string, value: any): void {
         return;
       }
       o.props.set(key, value);
+      return;
+    }
+    if (o.accessors != null && o.accessors.has(key)) {
+      call_setter(rt, o.accessors.get(key), obj, value);
       return;
     }
     o.props.set(key, value);
