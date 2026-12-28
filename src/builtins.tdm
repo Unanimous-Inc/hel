@@ -874,15 +874,22 @@ fn own_property(rt: any, v: any, key: string): boolean {
   return false;
 }
 
-// A plain property write on an object, extending an array for an index key.
-fn write_prop(o: HObj, k: string, v: any): void {
+// Object.assign's copy of one property onto the target. A new property on a non-extensible target
+// is the TypeError the reference throws.
+fn write_prop(rt: any, o: HObj, k: string, v: any): void {
   if (o.brand == "array" && is_index_key(k)) {
     const i = Number(k);
+    if (i >= o.items.length && !o.extensible) {
+      fail(rt, "TypeError", "Cannot add property " + k + ", object is not extensible");
+    }
     while (o.items.length <= i) {
       o.items.push(undefined);
     }
     o.items[i] = v;
     return;
+  }
+  if (!own_property(rt, o, k) && !o.extensible) {
+    fail(rt, "TypeError", "Cannot add property " + k + ", object is not extensible");
   }
   o.props.set(k, v);
 }
@@ -1669,14 +1676,14 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
           while (j < o.items.length) {
             const k = String(j);
             if (attr_of(o, k, "enumerable") && target is HObj) {
-              write_prop(target as HObj, k, read_prop(rt, o, k));
+              write_prop(rt, target as HObj, k, read_prop(rt, o, k));
             }
             j = j + 1;
           }
         }
         for (const k of o.props.keys()) {
           if (attr_of(o, k, "enumerable") && target is HObj) {
-            write_prop(target as HObj, k, read_prop(rt, o, k));
+            write_prop(rt, target as HObj, k, read_prop(rt, o, k));
           }
         }
         if (o.accessors != null) {
@@ -1685,7 +1692,7 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
               continue;
             }
             if (attr_of(o, k, "enumerable") && target is HObj) {
-              write_prop(target as HObj, k, read_prop(rt, o, k));
+              write_prop(rt, target as HObj, k, read_prop(rt, o, k));
             }
           }
         }
