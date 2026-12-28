@@ -129,6 +129,7 @@ fn install_string_proto(rt: any, ctor: any): HObj {
   proto.proto = rt.heap.objectProto;
   proto.props.set("constructor", ctor);
   set_attrs(proto, "constructor", true, false, true);
+  def_value(rt, proto, "length", 0);
   const names: string[] = [
     "charAt", "charCodeAt", "codePointAt", "at", "slice", "substring", "substr", "indexOf",
     "lastIndexOf", "includes", "startsWith", "endsWith", "split", "trim", "trimStart", "trimLeft",
