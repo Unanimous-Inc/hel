@@ -793,9 +793,15 @@ fn own_property(rt: any, v: any, key: string): boolean {
       if (is_index_key(key)) {
         return Number(key) < o.items.length;
       }
+      if (o.accessors != null && o.accessors.has(key)) {
+        return true;
+      }
       return o.props.has(key);
     }
     if (o.brand == "error" && key == "stack") {
+      return true;
+    }
+    if (o.accessors != null && o.accessors.has(key)) {
       return true;
     }
     return o.props.has(key);
@@ -1364,6 +1370,9 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
       const o = src as HObj;
       if (o.brand == "array" && is_index_key(key)) {
         return Number(key) < o.items.length;
+      }
+      if (o.accessors != null && o.accessors.has(key)) {
+        return true;
       }
       return o.props.has(key);
     }
