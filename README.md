@@ -320,7 +320,11 @@ carrying their methods (non-enumerable, writable, configurable) and a `construct
 `Object.prototype` above them; a primitive reads properties through its prototype, so
 `"abc".charAt`, `Object.getPrototypeOf("abc")` and a property or getter added to `String.prototype`
 all work, and an array method called on a primitive (`Array.prototype.filter.call(false, cb)`) sees
-the `length` and indices its prototype defines. `delete` removes an own property and answers the reference's boolean: an array
+the `length` and indices its prototype defines. An array method's receiver is read the way the
+reference reads it: `length` and the elements may be inherited or come from a getter (the getter
+runs with the receiver as `this`), and a function object is an array-like whose `length` is its
+parameter count. `new Boolean`, `new Number` and `new String` build wrapper objects (the plain
+calls still convert). `delete` removes an own property and answers the reference's boolean: an array
 index clears the slot (a hole reads as `undefined`), an array's `length` and a string's index or
 `length` cannot be deleted, an inherited property is left alone, a declared name answers `false`,
 and a null or undefined receiver throws `TypeError`.
