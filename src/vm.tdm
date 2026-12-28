@@ -7,7 +7,7 @@
 import {
   HObj, Heap, JsThrow, new_object, new_array, new_env, make_error, is_callable, is_nullish, is_num,
   is_str, is_bool, truthy, to_number, to_string, js_typeof, strict_eq, same_value, same_value_zero,
-  loose_eq, to_int32, to_uint32, valid_array_length, export_value, import_value,
+  loose_eq, to_int32, to_uint32, valid_array_length, export_value, import_value, set_attr,
 } from "./value.tdm";
 import { Prog, Fn } from "./compile.tdm";
 import * as op from "./opcodes.tdm";
@@ -197,7 +197,9 @@ export fn get_prop(rt: Rt, obj: any, key: string): any {
       if (key == "prototype") {
         const proto = new_object(rt.heap);
         proto.props.set("constructor", obj);
+        set_attr(proto, "constructor", "enumerable", false);
         o.props.set("prototype", proto);
+        set_attr(o, "prototype", "enumerable", false);
         return proto;
       }
       return undefined;
@@ -1446,7 +1448,9 @@ export fn construct_push(rt: Rt, f: Frame, callee: any, args: any[]): void {
   if (!c.props.has("prototype")) {
     const proto = new_object(rt.heap);
     proto.props.set("constructor", c);
+    set_attr(proto, "constructor", "enumerable", false);
     c.props.set("prototype", proto);
+    set_attr(c, "prototype", "enumerable", false);
   }
   const obj = new_object(rt.heap);
   obj.proto = c.props.get("prototype");

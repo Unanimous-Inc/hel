@@ -25,15 +25,44 @@ export fn is_index_key(key: string): boolean {
   return Number(key) <= 4294967294;
 }
 
+// Stores a property's attributes, creating the entry when the property is new.
+fn set_attrs(o: HObj, key: string, w: boolean, e: boolean, c: boolean): void {
+  if (o.attrs == null) {
+    o.attrs = new Map();
+  }
+  const m = o.attrs;
+  let a: any = null;
+  if (m.has(key)) {
+    a = m.get(key);
+  } else {
+    a = new Map();
+    m.set(key, a);
+  }
+  a.set("writable", w);
+  a.set("enumerable", e);
+  a.set("configurable", c);
+}
+
+// A built-in method: writable and configurable, not enumerable, the way the reference defines
+// every method on a prototype or namespace object.
 fn def(rt: any, obj: HObj, key: string, native: string): void {
   const f = rt.heap.alloc("native");
   f.name = native;
   f.hkind = "sync";
   obj.props.set(key, f);
+  set_attrs(obj, key, true, false, true);
 }
 
+// A built-in constant: read-only, non-enumerable and non-configurable.
 fn def_value(rt: any, obj: HObj, key: string, value: any): void {
   obj.props.set(key, value);
+  set_attrs(obj, key, false, false, false);
+}
+
+// A non-enumerable writable link such as a prototype's `constructor`.
+fn def_hidden(rt: any, obj: HObj, key: string, value: any): void {
+  obj.props.set(key, value);
+  set_attrs(obj, key, true, false, true);
 }
 
 fn fail(rt: any, kind: string, message: string): any {
@@ -177,14 +206,14 @@ export fn install_globals(rt: any): void {
   def(rt, object, "fromEntries", "Object.fromEntries");
   def(rt, object, "groupBy", "Object.groupBy");
   const objectProto = new_object(rt.heap);
-  objectProto.props.set("constructor", object);
+  def_hidden(rt, objectProto, "constructor", object);
   def(rt, objectProto, "hasOwnProperty", "Object.prototype.hasOwnProperty");
   def(rt, objectProto, "toString", "Object.prototype.toString");
   def(rt, objectProto, "valueOf", "Object.prototype.valueOf");
   def(rt, objectProto, "isPrototypeOf", "Object.prototype.isPrototypeOf");
   def(rt, objectProto, "propertyIsEnumerable", "Object.prototype.propertyIsEnumerable");
   def(rt, objectProto, "toLocaleString", "Object.prototype.toLocaleString");
-  object.props.set("prototype", objectProto);
+  def_hidden(rt, object, "prototype", objectProto);
   rt.heap.objectProto = objectProto;
   math.proto = objectProto;
   json.proto = objectProto;
@@ -199,10 +228,10 @@ export fn install_globals(rt: any): void {
   def(rt, array, "from", "Array.from");
   def(rt, array, "of", "Array.of");
   const arrayProto = new_array(rt.heap);
-  arrayProto.props.set("constructor", array);
+  def_hidden(rt, arrayProto, "constructor", array);
   arrayProto.proto = objectProto;
   install_array_methods(rt, arrayProto);
-  array.props.set("prototype", arrayProto);
+  def_hidden(rt, array, "prototype", arrayProto);
   g.props.set("Array", array);
   globalObj.props.set("Array", array);
 
@@ -872,24 +901,6 @@ fn push_entry(rt: any, out: HObj, name: string, k: string, v: any): void {
   pair.items.push(k);
   pair.items.push(v);
   out.items.push(pair);
-}
-
-// Stores a property's attributes, creating the entry when the property is new.
-fn set_attrs(o: HObj, key: string, w: boolean, e: boolean, c: boolean): void {
-  if (o.attrs == null) {
-    o.attrs = new Map();
-  }
-  const m = o.attrs;
-  let a: any = null;
-  if (m.has(key)) {
-    a = m.get(key);
-  } else {
-    a = new Map();
-    m.set(key, a);
-  }
-  a.set("writable", w);
-  a.set("enumerable", e);
-  a.set("configurable", c);
 }
 
 // The value a data property holds right now, for the same-value check on a non-writable property.
