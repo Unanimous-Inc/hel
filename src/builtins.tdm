@@ -361,6 +361,10 @@ fn json_write(rt: any, v: any, out: any, depth: number, stack: any[]): void {
       }
       k = k + 1;
     }
+    if (o.props.has("$prim")) {
+      json_write(rt, o.props.get("$prim"), out, depth, stack);
+      return;
+    }
     if (o.brand == "array") {
       stack.push(o.id);
       out.s = out.s + "[";
