@@ -6,6 +6,7 @@
 // fetch is the embedder's one act of network access and it happens before the run starts.
 
 import { tokenize, Tok, SyntaxIssue } from "./lexer.tdm";
+import { parse_range } from "./semver.tdm";
 
 export class PackageIssue {
   message: string = "";
@@ -25,13 +26,15 @@ export class Package {
   source: string = "";
   source_hash: string = "";
   package_json: string = "";
+  tarball: string = "";
+  deps: any = null;
   cache_path: string = "";
   cached: boolean = false;
 }
 
 export class InstallOptions {
   registry: string = "https://registry.npmjs.org";
-  cache_root: string = "";
+  store_root: string = "";
   offline: boolean = false;
 }
 
@@ -41,9 +44,14 @@ export fn default_options(): InstallOptions {
   if (r != undefined && String(r) != "") {
     opt.registry = String(r);
   }
-  const c: any = env.get("HEL_PACKAGE_CACHE");
+  const c: any = env.get("HEL_STORE");
   if (c != undefined && String(c) != "") {
-    opt.cache_root = String(c);
+    opt.store_root = String(c);
+  } else {
+    const old: any = env.get("HEL_PACKAGE_CACHE");
+    if (old != undefined && String(old) != "") {
+      opt.store_root = String(old);
+    }
   }
   const f: any = env.get("HEL_OFFLINE");
   if (f != undefined && String(f) == "1") {
@@ -52,11 +60,13 @@ export fn default_options(): InstallOptions {
   return opt;
 }
 
-export fn cache_root(opt: InstallOptions): string {
-  if (opt.cache_root != "") {
-    return opt.cache_root;
+// The shared store: one directory per (name, version, sha512 integrity), read by every program and
+// lockfile on the machine.
+export fn store_root(opt: InstallOptions): string {
+  if (opt.store_root != "") {
+    return opt.store_root;
   }
-  return os.homedir() + "/.cache/hel/packages";
+  return os.homedir() + "/.cache/hel/store";
 }
 
 // ---- the specifier ----------------------------------------------------------------------------
@@ -71,28 +81,16 @@ fn name_char(ch: string): boolean {
   return ch == "-" || ch == "_" || ch == "." || ch == "/" || ch == "@";
 }
 
-fn version_char(ch: string): boolean {
-  if (ch >= "a" && ch <= "z") {
-    return true;
-  }
-  if (ch >= "A" && ch <= "Z") {
-    return true;
-  }
-  if (ch >= "0" && ch <= "9") {
-    return true;
-  }
-  return ch == "-" || ch == "_" || ch == "." || ch == "+";
-}
-
-// A specifier is exactly `name@version` (a scoped name keeps its leading @). The version is an
-// exact published version, not a range: what is installed is what the integrity hash names.
-export fn split_spec(spec: string): string[] {
+// A request is `name` or `name@range` (a scoped name keeps its leading @). The range is any npm
+// range the semver module reads; a bare name asks for any published version.
+export fn parse_request(spec: string): string[] {
   const at = spec.lastIndexOf("@");
-  if (at <= 0) {
-    throw new PackageIssue("malformed package specifier '" + spec + "': expected name@version");
+  let name = spec;
+  let range = "*";
+  if (at > 0) {
+    name = spec.slice(0, at);
+    range = spec.slice(at + 1, spec.length);
   }
-  const name = spec.slice(0, at);
-  const version = spec.slice(at + 1, spec.length);
   if (name == "" || name.length > 214 || name == "." || name.indexOf("..") >= 0) {
     throw new PackageIssue("malformed package name in '" + spec + "'");
   }
@@ -106,19 +104,16 @@ export fn split_spec(spec: string): string[] {
     }
     i = i + 1;
   }
-  if (version == "" || version.length > 64 || !(version[0] >= "0" && version[0] <= "9")) {
-    throw new PackageIssue("malformed version in '" + spec + "': expected an exact version like 1.2.3");
+  const trimmed = range.trim();
+  if (trimmed == "") {
+    throw new PackageIssue("malformed version range in '" + spec + "'");
   }
-  i = 0;
-  while (i < version.length) {
-    if (!version_char(version[i])) {
-      throw new PackageIssue("malformed version in '" + spec + "': expected an exact version like 1.2.3");
-    }
-    i = i + 1;
+  if (parse_range(trimmed) == null) {
+    throw new PackageIssue("malformed version range in '" + spec + "': " + trimmed);
   }
   const parts: string[] = [];
   parts.push(name);
-  parts.push(version);
+  parts.push(trimmed);
   return parts;
 }
 
@@ -234,20 +229,6 @@ export fn integrity_holds(data: string, integrity: string): boolean {
 
 fn sri_of(data: string): string {
   return "sha512:" + crypto.sha512(data);
-}
-
-// ---- the registry -----------------------------------------------------------------------------
-
-fn fetch_text(url: string): string {
-  const res: any = http.get(url);
-  if (res == null) {
-    throw new PackageIssue("fetch " + url + " answered nothing");
-  }
-  const status = Number(res.status);
-  if (status != 200) {
-    throw new PackageIssue("fetch " + url + " returned HTTP " + String(status));
-  }
-  return String(res.body);
 }
 
 // ---- the tarball ------------------------------------------------------------------------------
@@ -476,56 +457,77 @@ fn refuse_script(spec: string, scripts: any, key: string): void {
   }
 }
 
-fn refuse_deps(spec: string, pkg: any, key: string): void {
-  const v: any = pkg[key];
+fn refuse_optional_deps(label: string, pkg: any): void {
+  const v: any = pkg["optionalDependencies"];
   if (v != undefined && v != null) {
     const text = JSON.stringify(v);
     if (text != "{}" && text != "null") {
       throw new PackageIssue(
-        "ineligible " + spec + ": package has " + key + " " + text + "; hel installs self-contained packages, not dependency trees"
+        "ineligible " + label + ": package has optionalDependencies " + text + "; hel installs required dependencies only"
       );
     }
   }
 }
 
+fn check_dependencies(label: string, pkg: any): void {
+  const deps: any = pkg["dependencies"];
+  if (deps == undefined || deps == null) {
+    return;
+  }
+  const keys = Object.keys(deps);
+  let i = 0;
+  while (i < keys.length) {
+    const key = String(keys[i]);
+    const dep_range: any = deps[key];
+    if (dep_range == undefined || dep_range == null) {
+      throw new PackageIssue("ineligible " + label + ": dependency " + key + " has no range string");
+    }
+    const dep_text = String(dep_range);
+    if (parse_range(dep_text) == null) {
+      throw new PackageIssue("ineligible " + label + ": dependency " + key + " has malformed range '" + dep_text + "'");
+    }
+    i = i + 1;
+  }
+}
+
 // The choices that make a package a pure JavaScript (or compiled TypeScript) module rather than a
 // thing that wants to configure, build, or fetch on install. Every refusal names what it saw.
-export fn check_eligibility(spec: string, pkg: any, names: string[]): void {
+export fn check_eligibility(name: string, version: string, pkg: any, names: string[]): void {
+  const label = name + "@" + version;
   const pkg_name: any = pkg["name"];
   if (pkg_name == undefined || pkg_name == null || String(pkg_name) == "") {
-    throw new PackageIssue("ineligible " + spec + ": package.json has no name");
+    throw new PackageIssue("ineligible " + label + ": package.json has no name");
   }
   const pkg_ver: any = pkg["version"];
   if (pkg_ver == undefined || pkg_ver == null || String(pkg_ver) == "") {
-    throw new PackageIssue("ineligible " + spec + ": package.json has no version");
+    throw new PackageIssue("ineligible " + label + ": package.json has no version");
   }
-  const parts = split_spec(spec);
-  if (String(pkg_name) != parts[0] || String(pkg_ver) != parts[1]) {
+  if (String(pkg_name) != name || String(pkg_ver) != version) {
     throw new PackageIssue(
-      "ineligible " + spec + ": the tarball holds " + String(pkg_name) + "@" + String(pkg_ver)
+      "ineligible " + label + ": the tarball holds " + String(pkg_name) + "@" + String(pkg_ver)
     );
   }
   const scripts: any = pkg["scripts"];
   if (scripts != undefined && scripts != null) {
-    refuse_script(spec, scripts, "preinstall");
-    refuse_script(spec, scripts, "install");
-    refuse_script(spec, scripts, "postinstall");
-    refuse_script(spec, scripts, "prepare");
+    refuse_script(label, scripts, "preinstall");
+    refuse_script(label, scripts, "install");
+    refuse_script(label, scripts, "postinstall");
+    refuse_script(label, scripts, "prepare");
   }
-  refuse_deps(spec, pkg, "dependencies");
-  refuse_deps(spec, pkg, "optionalDependencies");
+  check_dependencies(label, pkg);
+  refuse_optional_deps(label, pkg);
   if (pkg["gypfile"] == true) {
-    throw new PackageIssue("ineligible " + spec + ": package.json sets gypfile, a native addon");
+    throw new PackageIssue("ineligible " + label + ": package.json sets gypfile, a native addon");
   }
   let i = 0;
   while (i < names.length) {
     const n = names[i];
     const b = basename(n);
     if (b == "binding.gyp") {
-      throw new PackageIssue("ineligible " + spec + ": the tarball contains binding.gyp, a native addon");
+      throw new PackageIssue("ineligible " + label + ": the tarball contains binding.gyp, a native addon");
     }
     if (n.length > 5 && n.slice(n.length - 5, n.length) == ".node") {
-      throw new PackageIssue("ineligible " + spec + ": the tarball contains a compiled native addon (" + n + ")");
+      throw new PackageIssue("ineligible " + label + ": the tarball contains a compiled native addon (" + n + ")");
     }
     i = i + 1;
   }
@@ -569,10 +571,10 @@ fn choose_entry(spec: string, pkg: any): string {
   return entry;
 }
 
-// ---- the cache --------------------------------------------------------------------------------
+// ---- the shared store -------------------------------------------------------------------------
 
-fn cache_version_dir(opt: InstallOptions, name: string, version: string): string {
-  return cache_root(opt) + "/" + name + "/" + version;
+fn version_dir(opt: InstallOptions, name: string, version: string): string {
+  return store_root(opt) + "/" + name + "/" + version;
 }
 
 fn remove_dir(path: string): void {
@@ -581,17 +583,32 @@ fn remove_dir(path: string): void {
   }
 }
 
-fn cache_lookup(spec: string, name: string, version: string, opt: InstallOptions): any {
-  const dir = cache_version_dir(opt, name, version);
-  const cur = dir + "/current";
-  if (!fs.exists(cur)) {
-    return null;
+export fn store_entry_dir(opt: InstallOptions, name: string, version: string, integrity: string): string {
+  const parts = parse_integrity(integrity);
+  return version_dir(opt, name, version) + "/" + parts[0] + "-" + parts[1];
+}
+
+export fn deps_of_text(pj_text: string): any {
+  const empty: any = {};
+  try {
+    const pkg: any = JSON.parse(pj_text);
+    if (pkg == null) {
+      return empty;
+    }
+    const d: any = pkg["dependencies"];
+    if (d == undefined || d == null) {
+      return empty;
+    }
+    return d;
+  } catch (e) {
+    return empty;
   }
-  const key = fs.readFile(cur).trim();
-  if (key == "") {
-    return null;
-  }
-  const pkg_dir = dir + "/" + key;
+}
+
+// A hit is exact: name, version and integrity all name one directory. The entry is rehashed on
+// every read, so a damaged store is a miss and the caller refetches rather than running bad code.
+export fn store_lookup(opt: InstallOptions, name: string, version: string, integrity: string): any {
+  const pkg_dir = store_entry_dir(opt, name, version, integrity);
   const meta_path = pkg_dir + "/meta.json";
   const entry_path = pkg_dir + "/entry.js";
   const pj_path = pkg_dir + "/package.json";
@@ -604,34 +621,39 @@ fn cache_lookup(spec: string, name: string, version: string, opt: InstallOptions
   } catch (e) {
     return null;
   }
+  if (String(meta["name"]) != name || String(meta["version"]) != version ||
+      String(meta["integrity"]) != integrity) {
+    return null;
+  }
   const source = fs.readFile(entry_path);
   const want = String(meta["entry_sha512"]);
   if (crypto.sha512(source) != want) {
-    // The cached copy no longer hashes to what the entry recorded: treat it as a miss and refetch.
     return null;
   }
   const p = new Package();
-  p.spec = spec;
+  p.spec = name + "@" + version;
   p.name = name;
   p.version = version;
-  p.integrity = String(meta["integrity"]);
-  p.integrity_key = key;
+  p.integrity = integrity;
+  p.integrity_key = parse_integrity(integrity).join("-");
   p.entry = String(meta["entry"]);
   p.source = source;
   p.source_hash = want;
   p.package_json = fs.readFile(pj_path);
+  p.tarball = String(meta["tarball"]);
+  p.deps = deps_of_text(p.package_json);
   p.cache_path = pkg_dir;
   p.cached = true;
   return p;
 }
 
-fn cache_store(
-  spec: string, name: string, version: string, opt: InstallOptions,
-  integrity: string, entry: string, source: string, pj_text: string
+export fn store_put(
+  opt: InstallOptions, name: string, version: string, integrity: string, tarball_url: string,
+  entry: string, source: string, pj_text: string
 ): Package {
-  const rule = parse_integrity(integrity);
-  const key = rule[0] + "-" + rule[1];
-  const dir = cache_version_dir(opt, name, version);
+  const parts = parse_integrity(integrity);
+  const key = parts[0] + "-" + parts[1];
+  const dir = version_dir(opt, name, version);
   fs.mkdir(dir, { recursive: true });
   const target = dir + "/" + key;
   remove_dir(target);
@@ -642,18 +664,14 @@ fn cache_store(
   const meta: any = {};
   meta["name"] = name;
   meta["version"] = version;
-  meta["spec"] = spec;
   meta["integrity"] = integrity;
-  meta["integrity_key"] = key;
   meta["entry"] = entry;
   meta["entry_sha512"] = crypto.sha512(source);
+  meta["tarball"] = tarball_url;
   fs.writeFile(tmp + "/meta.json", JSON.stringify(meta));
   fs.rename(tmp, target);
-  const cur_tmp = dir + "/.current-" + crypto.randomHex(6);
-  fs.writeFile(cur_tmp, key);
-  fs.rename(cur_tmp, dir + "/current");
   const p = new Package();
-  p.spec = spec;
+  p.spec = name + "@" + version;
   p.name = name;
   p.version = version;
   p.integrity = integrity;
@@ -662,67 +680,111 @@ fn cache_store(
   p.source = source;
   p.source_hash = meta["entry_sha512"];
   p.package_json = pj_text;
+  p.tarball = tarball_url;
+  p.deps = deps_of_text(pj_text);
   p.cache_path = target;
   p.cached = false;
   return p;
 }
 
-// ---- install ----------------------------------------------------------------------------------
+// ---- the registry -----------------------------------------------------------------------------
 
-export fn load_package(spec: string, opt: InstallOptions): Package {
-  const parts = split_spec(spec);
-  const name = parts[0];
-  const version = parts[1];
-  const hit: any = cache_lookup(spec, name, version, opt);
-  if (hit != null) {
-    return hit as Package;
+export fn fetch_text(url: string): string {
+  const res: any = http.get(url);
+  if (res == null) {
+    throw new PackageIssue("fetch " + url + " answered nothing");
   }
-  if (opt.offline) {
-    throw new PackageIssue("cache miss for " + spec + " and offline mode is on");
+  const status = Number(res.status);
+  if (status != 200) {
+    throw new PackageIssue("fetch " + url + " returned HTTP " + String(status));
   }
-  const meta_text = fetch_text(opt.registry + "/" + name + "/" + version);
-  let meta: any = null;
+  return String(res.body);
+}
+
+fn registry_name(name: string): string {
+  if (name.length > 0 && name[0] == "@") {
+    const slash = name.indexOf("/");
+    if (slash > 0) {
+      return name.slice(0, slash) + "%2f" + name.slice(slash + 1, name.length);
+    }
+  }
+  return name;
+}
+
+// The catalog for a name is its packument: every published version with its dist metadata.
+export fn fetch_packument(opt: InstallOptions, name: string): any {
+  const text = fetch_text(opt.registry + "/" + registry_name(name));
+  let doc: any = null;
   try {
-    meta = JSON.parse(meta_text);
+    doc = JSON.parse(text);
   } catch (e) {
-    throw new PackageIssue("the registry answered malformed metadata for " + spec);
+    throw new PackageIssue("the registry answered malformed metadata for " + name);
   }
+  return doc;
+}
+
+export fn packument_version(packument: any, version: string): any {
+  if (packument == null) {
+    return null;
+  }
+  const versions: any = packument["versions"];
+  if (versions == undefined || versions == null) {
+    return null;
+  }
+  const v: any = versions[version];
+  if (v == undefined || v == null) {
+    return null;
+  }
+  return v;
+}
+
+// [integrity, tarball] from one version's dist block, or a refusal naming what is missing.
+export fn dist_of(meta: any, label: string): string[] {
   const dist: any = meta["dist"];
   if (dist == undefined || dist == null) {
-    throw new PackageIssue("the registry metadata for " + spec + " has no dist");
+    throw new PackageIssue("the registry metadata for " + label + " has no dist");
   }
   const integrity_any: any = dist["integrity"];
   if (integrity_any == undefined || integrity_any == null || String(integrity_any) == "") {
-    throw new PackageIssue("the registry did not publish an integrity hash for " + spec);
+    throw new PackageIssue("the registry did not publish an integrity hash for " + label);
   }
-  const integrity = String(integrity_any);
   const url_any: any = dist["tarball"];
   if (url_any == undefined || url_any == null || String(url_any) == "") {
-    throw new PackageIssue("the registry metadata for " + spec + " has no tarball url");
+    throw new PackageIssue("the registry metadata for " + label + " has no tarball url");
   }
-  const tarball = fetch_text(String(url_any));
+  const out: string[] = [];
+  out.push(String(integrity_any));
+  out.push(String(url_any));
+  return out;
+}
+
+// Fetch one tarball, verify its sha512, check it is a pure package, and put it in the store.
+export fn fetch_package(
+  name: string, version: string, integrity: string, tarball_url: string, opt: InstallOptions
+): Package {
+  const label = name + "@" + version;
+  const tarball = fetch_text(tarball_url);
   if (!integrity_holds(tarball, integrity)) {
     throw new PackageIssue(
-      "integrity mismatch for " + spec + ": the registry declared " + integrity + ", the tarball hashed to " + sri_of(tarball) + "; nothing was cached"
+      "integrity mismatch for " + label + ": expected " + integrity + ", the tarball hashed to " + sri_of(tarball) + "; nothing was stored"
     );
   }
   const tb = read_tarball(tarball);
-  const pj_path = tb.root + "/package.json";
-  const pj_text = String(tb.files.get(pj_path));
+  const pj_text = String(tb.files.get(tb.root + "/package.json"));
   let pkg: any = null;
   try {
     pkg = JSON.parse(pj_text);
   } catch (e) {
-    throw new PackageIssue("ineligible " + spec + ": package.json is not valid JSON");
+    throw new PackageIssue("ineligible " + label + ": package.json is not valid JSON");
   }
-  check_eligibility(spec, pkg, tb.names);
-  const entry = choose_entry(spec, pkg);
+  check_eligibility(name, version, pkg, tb.names);
+  const entry = choose_entry(label, pkg);
   const entry_path = tb.root + "/" + entry;
   if (!tb.files.has(entry_path)) {
-    throw new PackageIssue("ineligible " + spec + ": main ('" + entry + "') is not in the tarball");
+    throw new PackageIssue("ineligible " + label + ": main ('" + entry + "') is not in the tarball");
   }
   const source = String(tb.files.get(entry_path));
-  return cache_store(spec, name, version, opt, integrity, entry, source, pj_text);
+  return store_put(opt, name, version, integrity, tarball_url, entry, source, pj_text);
 }
 
 // ---- the source transform ---------------------------------------------------------------------
@@ -773,29 +835,69 @@ export fn install_specs(src: string): string[] {
   return out;
 }
 
-// Append the package functions and `install` to the program. The append keeps the script's own line
-// numbers intact; function declarations are hoisted, so the script can call install from line one.
-export fn compose_source(src: string, pkgs: Package[]): string {
+// Append the package functions and install() to the program. Each package gets module/exports and a
+// require that answers only its declared dependencies; all of them run in the script's own VM.
+export fn compose_source(src: string, specs: string[], pkgs: Package[], roots: number[]): string {
   let out = src;
   out = out + "\n";
+  // index of each package by name, so a dependency edge can name a loader call
+  const index_by_name: any = {};
   let i = 0;
   while (i < pkgs.length) {
-    out = out + "function __hel_package_" + String(i) + "() {\n";
-    out = out + "  const module = { exports: {} };\n";
-    out = out + "  const exports = module.exports;\n";
+    index_by_name[pkgs[i].name] = i;
+    i = i + 1;
+  }
+  i = 0;
+  while (i < pkgs.length) {
+    out = out + "function __hel_pkg_" + String(i) + "(module, exports, require) {\n";
     out = out + pkgs[i].source + "\n";
-    out = out + "  return module.exports;\n";
     out = out + "}\n";
     i = i + 1;
   }
-  out = out + "var __hel_package_cache;\n";
-  out = out + "function install(spec) {\n";
-  out = out + "  if (__hel_package_cache === undefined) { __hel_package_cache = {}; }\n";
   i = 0;
   while (i < pkgs.length) {
-    out = out + "  if (spec === " + JSON.stringify(pkgs[i].spec) + ") {\n";
-    out = out + "    if (__hel_package_cache[spec] === undefined) { __hel_package_cache[spec] = __hel_package_" + String(i) + "(); }\n";
-    out = out + "    return __hel_package_cache[spec];\n";
+    out = out + "function __hel_require_" + String(i) + "(name) {\n";
+    const deps: any = pkgs[i].deps;
+    if (deps != undefined && deps != null) {
+      const names = Object.keys(deps);
+      names.sort();
+      let k = 0;
+      while (k < names.length) {
+        const dep_name = String(names[k]);
+        const target = index_by_name[dep_name];
+        if (target === undefined) {
+          out = out + "  if (name === " + JSON.stringify(dep_name) + ") { throw new ReferenceError(\"package " + pkgs[i].name + " depends on " + dep_name + ", which is not in this program\"); }\n";
+        } else {
+          out = out + "  if (name === " + JSON.stringify(dep_name) + ") { return __hel_load(" + String(target) + "); }\n";
+        }
+        k = k + 1;
+      }
+    }
+    out = out + "  throw new ReferenceError(\"Cannot find module '\" + name + \"'\");\n";
+    out = out + "}\n";
+    i = i + 1;
+  }
+  out = out + "var __hel_modules;\n";
+  out = out + "function __hel_load(index) {\n";
+  out = out + "  if (__hel_modules === undefined) { __hel_modules = {}; }\n";
+  out = out + "  if (__hel_modules[index] !== undefined) { return __hel_modules[index].exports; }\n";
+  out = out + "  const module = { exports: {} };\n";
+  out = out + "  __hel_modules[index] = module;\n";
+  i = 0;
+  while (i < pkgs.length) {
+    out = out + "  if (index === " + String(i) + ") { __hel_pkg_" + String(i) + "(module, module.exports, function (name) { return __hel_require_" + String(i) + "(name); }); }\n";
+    i = i + 1;
+  }
+  out = out + "  return module.exports;\n";
+  out = out + "}\n";
+  out = out + "var __hel_roots;\n";
+  out = out + "function install(spec) {\n";
+  out = out + "  if (__hel_roots === undefined) { __hel_roots = {}; }\n";
+  i = 0;
+  while (i < specs.length) {
+    out = out + "  if (spec === " + JSON.stringify(specs[i]) + ") {\n";
+    out = out + "    if (__hel_roots[spec] === undefined) { __hel_roots[spec] = __hel_load(" + String(roots[i]) + "); }\n";
+    out = out + "    return __hel_roots[spec];\n";
     out = out + "  }\n";
     i = i + 1;
   }
