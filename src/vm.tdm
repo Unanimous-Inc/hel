@@ -206,6 +206,9 @@ export fn get_prop(rt: Rt, obj: any, key: string): any {
         return o.name;
       }
       if (key == "length") {
+        if (o.brand == "function") {
+          return rt.prog.fns[o.fn].params.length;
+        }
         return 0;
       }
       if (key == "call" || key == "apply") {
