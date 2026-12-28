@@ -8,7 +8,7 @@ import {
   HObj, Heap, JsThrow, new_object, new_array, new_env, make_error, is_callable, is_nullish, is_num,
   is_str, is_bool, truthy, to_number, to_string, js_typeof, strict_eq, same_value, same_value_zero,
   loose_eq, to_int32, to_uint32, valid_array_length, export_value, import_value, set_attr, attr_of,
-  has_attr, to_primitive,
+  has_attr, to_primitive, set_hole, is_hole,
 } from "./value.tdm";
 import { Prog, Fn } from "./compile.tdm";
 import * as op from "./opcodes.tdm";
@@ -931,6 +931,12 @@ fn run_frame(rt: Rt, f: Frame): number {
       const value = pop(rt, f);
       const arr = f.stack[f.stack.length - 1] as HObj;
       arr.items.push(value);
+      return 0;
+    }
+    if (opcode == op.OP_ARR_HOLE) {
+      const arr = f.stack[f.stack.length - 1] as HObj;
+      set_hole(arr, arr.items.length, true);
+      arr.items.push(undefined);
       return 0;
     }
     if (opcode == op.OP_ARR_SPREAD) {
