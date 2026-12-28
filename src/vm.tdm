@@ -152,15 +152,15 @@ export fn get_prop(rt: Rt, obj: any, key: string): any {
       if (key == "length") {
         return o.items.length;
       }
+      if (o.accessors != null && o.accessors.has(key)) {
+        return call_getter(rt, o.accessors.get(key), obj);
+      }
       if (is_index_key(key)) {
         const i = Number(key);
         if (i < o.items.length) {
           return o.items[i];
         }
         return undefined;
-      }
-      if (o.accessors != null && o.accessors.has(key)) {
-        return call_getter(rt, o.accessors.get(key), obj);
       }
       if (o.props.has(key)) {
         return o.props.get(key);
