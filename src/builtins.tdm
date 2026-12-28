@@ -2928,6 +2928,9 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
   if (name == "Boolean.prototype.toString") {
     return truthy(thisVal) ? "true" : "false";
   }
+  if (name == "Boolean.prototype.valueOf") {
+    return truthy(thisVal);
+  }
   if (name == "Error.prototype.toString") {
     if (thisVal is HObj) {
       const e = thisVal as HObj;
