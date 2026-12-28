@@ -898,6 +898,9 @@ fn proto_has_index(rt: any, o: HObj, i: number): boolean {
   }
   while (p is HObj) {
     const po = p as HObj;
+    if (po.brand == "array" && i >= 0 && i < po.items.length && !is_hole(po, i)) {
+      return true;
+    }
     if (po.accessors != null && po.accessors.has(String(i))) {
       return true;
     }
@@ -916,6 +919,9 @@ fn proto_get_index(rt: any, o: HObj, i: number): any {
   }
   while (p is HObj) {
     const po = p as HObj;
+    if (po.brand == "array" && i >= 0 && i < po.items.length && !is_hole(po, i)) {
+      return po.items[i];
+    }
     if (po.accessors != null && po.accessors.has(String(i))) {
       const acc = po.accessors.get(String(i));
       const g = acc.get("get");

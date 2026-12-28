@@ -1508,6 +1508,9 @@ fn in_object(rt: Rt, key: any, obj: any): boolean {
     }
     while (p is HObj) {
       const po = p as HObj;
+      if (po.brand == "array" && is_index_key(k) && Number(k) < po.items.length && !is_hole(po, Number(k))) {
+        return true;
+      }
       if (po.accessors != null && po.accessors.has(k)) {
         return true;
       }
