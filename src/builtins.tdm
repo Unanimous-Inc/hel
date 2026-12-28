@@ -776,16 +776,31 @@ fn receiver(rt: any, v: any, method: string): any {
   // prototype, carrying a string's length and indices as own properties.
   const o = new_object(rt.heap);
   o.proto = primitive_proto(rt, v);
+  o.props.set("$prim", v);
+  set_attrs(o, "$prim", true, false, false);
   if (is_str(v)) {
     const s = v;
     o.props.set("length", s.length);
+    set_attrs(o, "length", false, false, false);
     let i = 0;
     while (i < s.length) {
       o.props.set(String(i), s[i]);
+      set_attrs(o, String(i), false, true, false);
       i = i + 1;
     }
   }
   return o;
+}
+
+// The primitive a boxed receiver wraps, or the value itself.
+fn prim_value(v: any): any {
+  if (v is HObj) {
+    const o = v as HObj;
+    if (o.props.has("$prim")) {
+      return o.props.get("$prim");
+    }
+  }
+  return v;
 }
 
 fn obj_get(o: HObj, key: string): any {
@@ -2614,7 +2629,8 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
   }
 
   // ---- String.prototype ----
-  const s = is_str(thisVal) ? thisVal : to_string(rt.heap, thisVal);
+  const stv = prim_value(thisVal);
+  const s = is_str(stv) ? stv : to_string(rt.heap, stv);
   if (name == "String.prototype.toString" || name == "String.prototype.valueOf"
     || name == "String.prototype.normalize") {
     return s;
@@ -2877,10 +2893,10 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
 
   // ---- Number.prototype ----
   if (name == "Number.prototype.valueOf") {
-    return to_number(rt.heap, thisVal);
+    return to_number(rt.heap, prim_value(thisVal));
   }
   if (name == "Number.prototype.toString") {
-    const x = to_number(rt.heap, thisVal);
+    const x = to_number(rt.heap, prim_value(thisVal));
     const radix = args.length > 0 && args[0] !== undefined ? to_number(rt.heap, args[0]) : 10;
     if (radix == 10) {
       return to_string(rt.heap, x);
@@ -2942,10 +2958,10 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
     return to_string(rt.heap, to_number(rt.heap, thisVal));
   }
   if (name == "Boolean.prototype.toString") {
-    return truthy(thisVal) ? "true" : "false";
+    return truthy(prim_value(thisVal)) ? "true" : "false";
   }
   if (name == "Boolean.prototype.valueOf") {
-    return truthy(thisVal);
+    return truthy(prim_value(thisVal));
   }
   if (name == "Error.prototype.toString") {
     if (thisVal is HObj) {
