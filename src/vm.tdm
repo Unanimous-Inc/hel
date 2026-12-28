@@ -1248,11 +1248,20 @@ fn make_iter(rt: Rt, src: any, mode: string): HObj {
           }
           i = i + 1;
         }
-        return it;
       }
       for (const k of o.props.keys()) {
         if (attr_of(o, k, "enumerable")) {
           it.items.push(k);
+        }
+      }
+      if (o.accessors != null) {
+        for (const k of o.accessors.keys()) {
+          if (o.brand == "array" && is_index_key(k) && Number(k) < o.items.length) {
+            continue;
+          }
+          if (attr_of(o, k, "enumerable")) {
+            it.items.push(k);
+          }
         }
       }
       return it;
