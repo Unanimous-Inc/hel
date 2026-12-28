@@ -803,10 +803,20 @@ fn prim_value(v: any): any {
   return v;
 }
 
-fn obj_get(o: HObj, key: string): any {
+// A property read on an array-like receiver: the chain is walked and an accessor's getter runs with
+// the receiver as `this`.
+fn obj_get(rt: any, o: HObj, key: string): any {
   let p: any = o;
   while (p is HObj) {
     const po = p as HObj;
+    if (po.accessors != null && po.accessors.has(key)) {
+      const acc = po.accessors.get(key);
+      const g = acc.get("get");
+      if (is_callable(g)) {
+        return rt.invoke(rt, g, o, []);
+      }
+      return undefined;
+    }
     if (po.props.has(key)) {
       return po.props.get(key);
     }
@@ -815,10 +825,13 @@ fn obj_get(o: HObj, key: string): any {
   return undefined;
 }
 
-fn obj_has(o: HObj, key: string): boolean {
+fn obj_has(rt: any, o: HObj, key: string): boolean {
   let p: any = o;
   while (p is HObj) {
     const po = p as HObj;
+    if (po.accessors != null && po.accessors.has(key)) {
+      return true;
+    }
     if (po.props.has(key)) {
       return true;
     }
@@ -833,10 +846,13 @@ fn length_of(rt: any, v: any): number {
     if (o.brand == "array" || o.brand == "iter") {
       return o.items.length;
     }
-    if (o.brand == "function" || o.brand == "native") {
+    if (o.brand == "function") {
+      return rt.prog.fns[o.fn].params.length;
+    }
+    if (o.brand == "native") {
       return 0;
     }
-    return to_length(rt.heap, obj_get(o, "length"));
+    return to_length(rt.heap, obj_get(rt, o, "length"));
   }
   if (is_str(v)) {
     const s = v;
@@ -844,7 +860,7 @@ fn length_of(rt: any, v: any): number {
   }
   const pp = primitive_proto(rt, v);
   if (pp is HObj) {
-    return to_length(rt.heap, obj_get(pp, "length"));
+    return to_length(rt.heap, obj_get(rt, pp, "length"));
   }
   return 0;
 }
@@ -866,7 +882,7 @@ fn get_el(rt: any, v: any, i: number): any {
       }
       return undefined;
     }
-    return obj_get(o, String(i));
+    return obj_get(rt, o, String(i));
   }
   if (is_str(v)) {
     const s = v;
@@ -877,7 +893,7 @@ fn get_el(rt: any, v: any, i: number): any {
   }
   const pp = primitive_proto(rt, v);
   if (pp is HObj) {
-    return obj_get(pp, String(i));
+    return obj_get(rt, pp, String(i));
   }
   return undefined;
 }
@@ -948,7 +964,7 @@ fn has_el(rt: any, v: any, i: number): boolean {
     if (o.brand == "array" || o.brand == "iter") {
       return i >= 0 && i < o.items.length;
     }
-    return obj_has(o, String(i));
+    return obj_has(rt, o, String(i));
   }
   if (is_str(v)) {
     const s = v;
@@ -956,7 +972,7 @@ fn has_el(rt: any, v: any, i: number): boolean {
   }
   const pp = primitive_proto(rt, v);
   if (pp is HObj) {
-    return obj_has(pp, String(i));
+    return obj_has(rt, pp, String(i));
   }
   return false;
 }
@@ -2282,7 +2298,7 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
   if (name == "Array.prototype.toString") {
     const recv = receiver(rt, thisVal, "toString");
     if (recv is HObj && (recv as HObj).brand != "array") {
-      const joinFn = obj_get(recv as HObj, "join");
+      const joinFn = obj_get(rt, recv as HObj, "join");
       if (is_callable(joinFn)) {
         return rt.invoke(rt, joinFn, recv, []);
       }
