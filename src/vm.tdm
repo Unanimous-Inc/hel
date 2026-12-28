@@ -1352,11 +1352,17 @@ fn in_object(rt: Rt, key: any, obj: any): boolean {
     const o = obj as HObj;
     if (o.brand == "array") {
       if (is_index_key(k)) {
-        return Number(k) < o.items.length;
+        if (Number(k) < o.items.length) {
+          return true;
+        }
+        return o.accessors != null && o.accessors.has(k);
       }
       if (k == "length") {
         return true;
       }
+    }
+    if (o.accessors != null && o.accessors.has(k)) {
+      return true;
     }
     if (o.props.has(k)) {
       return true;
@@ -1367,6 +1373,9 @@ fn in_object(rt: Rt, key: any, obj: any): boolean {
     }
     while (p is HObj) {
       const po = p as HObj;
+      if (po.accessors != null && po.accessors.has(k)) {
+        return true;
+      }
       if (po.props.has(k)) {
         return true;
       }
