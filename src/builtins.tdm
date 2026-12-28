@@ -122,6 +122,55 @@ export fn array_proto(rt: any): HObj {
   return array.props.get("prototype") as HObj;
 }
 
+// String.prototype: every method the string_method table names, non-enumerable, with the
+// constructor link back to String and Object.prototype above it.
+fn install_string_proto(rt: any): HObj {
+  const proto = new_object(rt.heap);
+  proto.proto = rt.heap.objectProto;
+  proto.props.set("constructor", rt.globals.props.get("String"));
+  set_attrs(proto, "constructor", true, false, true);
+  const names: string[] = [
+    "charAt", "charCodeAt", "codePointAt", "at", "slice", "substring", "substr", "indexOf",
+    "lastIndexOf", "includes", "startsWith", "endsWith", "split", "trim", "trimStart", "trimLeft",
+    "trimEnd", "trimRight", "toUpperCase", "toLowerCase", "toLocaleUpperCase", "toLocaleLowerCase",
+    "concat", "repeat", "padStart", "padEnd", "replace", "replaceAll", "toString", "valueOf",
+    "normalize", "localeCompare",
+  ];
+  let i = 0;
+  while (i < names.length) {
+    def(rt, proto, names[i], "String.prototype." + names[i]);
+    i = i + 1;
+  }
+  return proto;
+}
+
+// Number.prototype and Boolean.prototype carry their methods the same way.
+fn install_number_proto(rt: any): HObj {
+  const proto = new_object(rt.heap);
+  proto.proto = rt.heap.objectProto;
+  proto.props.set("constructor", rt.globals.props.get("Number"));
+  set_attrs(proto, "constructor", true, false, true);
+  const names: string[] = [
+    "toString", "toFixed", "toPrecision", "toExponential", "valueOf", "toLocaleString",
+  ];
+  let i = 0;
+  while (i < names.length) {
+    def(rt, proto, names[i], "Number.prototype." + names[i]);
+    i = i + 1;
+  }
+  return proto;
+}
+
+fn install_boolean_proto(rt: any): HObj {
+  const proto = new_object(rt.heap);
+  proto.proto = rt.heap.objectProto;
+  proto.props.set("constructor", rt.globals.props.get("Boolean"));
+  set_attrs(proto, "constructor", true, false, true);
+  def(rt, proto, "toString", "Boolean.prototype.toString");
+  def(rt, proto, "valueOf", "Boolean.prototype.valueOf");
+  return proto;
+}
+
 export fn install_globals(rt: any): void {
   const g = rt.globals as HObj;
   const globalObj = new_object(rt.heap);
@@ -239,6 +288,8 @@ export fn install_globals(rt: any): void {
   string.name = "String";
   def(rt, string, "fromCharCode", "String.fromCharCode");
   def(rt, string, "fromCodePoint", "String.fromCodePoint");
+  def_hidden(rt, string, "prototype", install_string_proto(rt));
+  rt.heap.stringProto = string.props.get("prototype");
   g.props.set("String", string);
   globalObj.props.set("String", string);
 
@@ -258,11 +309,15 @@ export fn install_globals(rt: any): void {
   def_value(rt, number, "POSITIVE_INFINITY", 1 / 0);
   def_value(rt, number, "NEGATIVE_INFINITY", -1 / 0);
   def_value(rt, number, "NaN", 0 / 0);
+  def_hidden(rt, number, "prototype", install_number_proto(rt));
+  rt.heap.numberProto = number.props.get("prototype");
   g.props.set("Number", number);
   globalObj.props.set("Number", number);
 
   const boolean = rt.heap.alloc("native");
   boolean.name = "Boolean";
+  def_hidden(rt, boolean, "prototype", install_boolean_proto(rt));
+  rt.heap.booleanProto = boolean.props.get("prototype");
   g.props.set("Boolean", boolean);
   globalObj.props.set("Boolean", boolean);
 
