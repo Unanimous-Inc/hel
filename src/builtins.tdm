@@ -1376,6 +1376,9 @@ fn object_tag(rt: any, v: any): string {
   if (o.brand == "error") {
     return "Error";
   }
+  if (o.props.has("$prim")) {
+    return object_tag(rt, o.props.get("$prim"));
+  }
   return "Object";
 }
 
