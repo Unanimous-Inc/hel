@@ -900,6 +900,12 @@ fn set_el(rt: any, v: any, i: number, value: any): void {
     o.items[i] = value;
     return;
   }
+  if (has_attr(o, String(i)) && !attr_of(o, String(i), "writable")) {
+    fail(rt, "TypeError", "Cannot assign to read only property '" + String(i) + "'");
+  }
+  if (!own_property(rt, o, String(i)) && !o.extensible) {
+    fail(rt, "TypeError", "Cannot add property " + String(i) + ", object is not extensible");
+  }
   o.props.set(String(i), value);
 }
 
@@ -929,6 +935,9 @@ fn set_length(rt: any, v: any, n: number): void {
       }
     }
     return;
+  }
+  if (has_attr(o, "length") && !attr_of(o, "length", "writable")) {
+    fail(rt, "TypeError", "Cannot assign to read only property 'length'");
   }
   o.props.set("length", n);
 }
@@ -1360,6 +1369,9 @@ fn delete_el(rt: any, v: any, i: number): void {
       o.items[i] = undefined;
     }
     return;
+  }
+  if (has_attr(o, String(i)) && !attr_of(o, String(i), "configurable")) {
+    fail(rt, "TypeError", "Cannot delete property '" + String(i) + "'");
   }
   o.props.delete(String(i));
 }
