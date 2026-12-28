@@ -1239,13 +1239,18 @@ fn make_iter(rt: Rt, src: any, mode: string): HObj {
       if (o.brand == "array") {
         let i = 0;
         while (i < o.items.length) {
-          it.items.push(String(i));
+          const k = String(i);
+          if (attr_of(o, k, "enumerable")) {
+            it.items.push(k);
+          }
           i = i + 1;
         }
         return it;
       }
       for (const k of o.props.keys()) {
-        it.items.push(k);
+        if (attr_of(o, k, "enumerable")) {
+          it.items.push(k);
+        }
       }
       return it;
     }
