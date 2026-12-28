@@ -825,6 +825,19 @@ fn own_property(rt: any, v: any, key: string): boolean {
   return false;
 }
 
+// A plain property write on an object, extending an array for an index key.
+fn write_prop(o: HObj, k: string, v: any): void {
+  if (o.brand == "array" && is_index_key(k)) {
+    const i = Number(k);
+    while (o.items.length <= i) {
+      o.items.push(undefined);
+    }
+    o.items[i] = v;
+    return;
+  }
+  o.props.set(k, v);
+}
+
 // One entry of Object.keys, values, entries or getOwnPropertyNames.
 fn push_entry(rt: any, out: HObj, name: string, k: string, v: any): void {
   if (name == "Object.keys" || name == "Object.getOwnPropertyNames") {
@@ -1503,6 +1516,9 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
   }
   if (name == "Object.assign") {
     const target = arg(args, 0);
+    if (is_nullish(target)) {
+      fail(rt, "TypeError", "Cannot convert undefined or null to object");
+    }
     let i = 1;
     while (i < args.length) {
       const src = args[i];
@@ -1511,15 +1527,26 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
         if (o.brand == "array") {
           let j = 0;
           while (j < o.items.length) {
-            if (target is HObj) {
-              (target as HObj).props.set(String(j), o.items[j]);
+            const k = String(j);
+            if (attr_of(o, k, "enumerable") && target is HObj) {
+              write_prop(target as HObj, k, read_prop(rt, o, k));
             }
             j = j + 1;
           }
         }
         for (const k of o.props.keys()) {
-          if (target is HObj) {
-            (target as HObj).props.set(k, o.props.get(k));
+          if (attr_of(o, k, "enumerable") && target is HObj) {
+            write_prop(target as HObj, k, read_prop(rt, o, k));
+          }
+        }
+        if (o.accessors != null) {
+          for (const k of o.accessors.keys()) {
+            if (o.brand == "array" && is_index_key(k) && Number(k) < o.items.length) {
+              continue;
+            }
+            if (attr_of(o, k, "enumerable") && target is HObj) {
+              write_prop(target as HObj, k, read_prop(rt, o, k));
+            }
           }
         }
       }
