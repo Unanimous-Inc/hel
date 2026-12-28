@@ -4,7 +4,7 @@
 import {
   HObj, Heap, JsThrow, new_object, new_array, make_error, is_callable, is_nullish, is_num, is_str,
   is_bool, truthy, to_number, to_string, js_typeof, strict_eq, same_value, same_value_zero, loose_eq, to_int32,
-  to_uint32, to_length, valid_array_length, trim_space,
+  to_uint32, to_length, valid_array_length, trim_space, attr_of, set_attr, has_attr,
 } from "./value.tdm";
 
 export fn is_index_key(key: string): boolean {
@@ -791,7 +791,10 @@ fn own_property(rt: any, v: any, key: string): boolean {
         return true;
       }
       if (is_index_key(key)) {
-        return Number(key) < o.items.length;
+        if (Number(key) < o.items.length) {
+          return true;
+        }
+        return o.accessors != null && o.accessors.has(key);
       }
       if (o.accessors != null && o.accessors.has(key)) {
         return true;
@@ -820,6 +823,190 @@ fn own_property(rt: any, v: any, key: string): boolean {
     fail(rt, "TypeError", "Cannot convert undefined or null to object");
   }
   return false;
+}
+
+// Stores a property's attributes, creating the entry when the property is new.
+fn set_attrs(o: HObj, key: string, w: boolean, e: boolean, c: boolean): void {
+  if (o.attrs == null) {
+    o.attrs = new Map();
+  }
+  const m = o.attrs;
+  let a: any = null;
+  if (m.has(key)) {
+    a = m.get(key);
+  } else {
+    a = new Map();
+    m.set(key, a);
+  }
+  a.set("writable", w);
+  a.set("enumerable", e);
+  a.set("configurable", c);
+}
+
+// The value a data property holds right now, for the same-value check on a non-writable property.
+fn data_value(rt: any, o: HObj, key: string): any {
+  if (o.brand == "array") {
+    if (key == "length") {
+      return o.items.length;
+    }
+    if (is_index_key(key)) {
+      const i = Number(key);
+      if (i < o.items.length) {
+        return o.items[i];
+      }
+      return undefined;
+    }
+  }
+  return o.props.get(key);
+}
+
+// A property read that invokes an own accessor's getter, the way get_prop does.
+fn read_prop(rt: any, o: HObj, key: string): any {
+  if (o.accessors != null && o.accessors.has(key)) {
+    const acc = o.accessors.get(key);
+    const g = acc.get("get");
+    if (is_callable(g)) {
+      return rt.invoke(rt, g, o, []);
+    }
+    return undefined;
+  }
+  return data_value(rt, o, key);
+}
+
+fn resize_array(o: HObj, n: number): void {
+  while (o.items.length < n) {
+    o.items.push(undefined);
+  }
+  if (n < o.items.length) {
+    const trimmed: any[] = [];
+    let j = 0;
+    while (j < n) {
+      trimmed.push(o.items[j]);
+      j = j + 1;
+    }
+    o.items = trimmed;
+  }
+}
+
+// Object.defineProperty's work: validate the descriptor, refuse an incompatible redefinition of a
+// non-configurable property, and store the value or accessor with its attributes. A property
+// created here defaults to non-writable, non-enumerable and non-configurable; a redefinition keeps
+// the attributes the descriptor leaves out.
+fn define_property(rt: any, src: any, key: string, desc: any): any {
+  if (!(src is HObj)) {
+    fail(rt, "TypeError", "Object.defineProperty called on non-object");
+  }
+  if (!(desc is HObj)) {
+    fail(rt, "TypeError", "Property description must be an object");
+  }
+  const o = src as HObj;
+  const d = desc as HObj;
+  const is_acc = d.props.has("get") || d.props.has("set");
+  const is_data = d.props.has("value") || d.props.has("writable");
+  if (is_acc && is_data) {
+    fail(rt, "TypeError", "Invalid property descriptor. Cannot both specify accessors and a value or writable attribute");
+  }
+  if (o.brand == "array" && key == "length") {
+    if (is_acc || (d.props.has("enumerable") && truthy(d.props.get("enumerable")))
+      || (d.props.has("configurable") && truthy(d.props.get("configurable")))) {
+      fail(rt, "TypeError", "Cannot redefine property: length");
+    }
+    if (d.props.has("value")) {
+      const n = to_number(rt.heap, d.props.get("value"));
+      if (!valid_array_length(n)) {
+        fail(rt, "RangeError", "Invalid array length");
+      }
+      resize_array(o, n);
+    }
+    if (d.props.has("writable")) {
+      set_attr(o, "length", "writable", truthy(d.props.get("writable")));
+    }
+    return src;
+  }
+  const exists = own_property(rt, o, key);
+  const had_acc = o.accessors != null && o.accessors.has(key);
+  const old_acc: any = had_acc ? o.accessors.get(key) : null;
+  if (exists && has_attr(o, key) && !attr_of(o, key, "configurable")) {
+    if (is_acc != had_acc) {
+      fail(rt, "TypeError", "Cannot redefine property: " + key);
+    }
+    if (d.props.has("enumerable") && truthy(d.props.get("enumerable")) != attr_of(o, key, "enumerable")) {
+      fail(rt, "TypeError", "Cannot redefine property: " + key);
+    }
+    if (d.props.has("configurable") && truthy(d.props.get("configurable"))) {
+      fail(rt, "TypeError", "Cannot redefine property: " + key);
+    }
+    if (!had_acc && is_data) {
+      if (!attr_of(o, key, "writable")) {
+        if (d.props.has("writable") && truthy(d.props.get("writable"))) {
+          fail(rt, "TypeError", "Cannot redefine property: " + key);
+        }
+        if (d.props.has("value") && !same_value(d.props.get("value"), data_value(rt, o, key))) {
+          fail(rt, "TypeError", "Cannot redefine property: " + key);
+        }
+      }
+    }
+    if (had_acc && is_acc) {
+      if (d.props.has("get") && d.props.get("get") !== old_acc.get("get")) {
+        fail(rt, "TypeError", "Cannot redefine property: " + key);
+      }
+      if (d.props.has("set") && d.props.get("set") !== old_acc.get("set")) {
+        fail(rt, "TypeError", "Cannot redefine property: " + key);
+      }
+    }
+  }
+  const old_w = exists ? attr_of(o, key, "writable") : false;
+  const old_e = exists ? attr_of(o, key, "enumerable") : false;
+  const old_c = exists ? attr_of(o, key, "configurable") : false;
+  const w = d.props.has("writable") ? truthy(d.props.get("writable")) : old_w;
+  const e = d.props.has("enumerable") ? truthy(d.props.get("enumerable")) : old_e;
+  const c = d.props.has("configurable") ? truthy(d.props.get("configurable")) : old_c;
+  set_attrs(o, key, w, e, c);
+  if (is_acc) {
+    let acc: any = null;
+    if (had_acc) {
+      acc = old_acc;
+    } else {
+      acc = new Map();
+      acc.set("get", undefined);
+      acc.set("set", undefined);
+      if (o.accessors == null) {
+        o.accessors = new Map();
+      }
+      o.accessors.set(key, acc);
+      if (o.brand == "array" && is_index_key(key)) {
+        const i = Number(key);
+        if (i < o.items.length) {
+          o.items[i] = undefined;
+        }
+      } else {
+        o.props.delete(key);
+      }
+    }
+    if (d.props.has("get")) {
+      acc.set("get", d.props.get("get"));
+    }
+    if (d.props.has("set")) {
+      acc.set("set", d.props.get("set"));
+    }
+    return src;
+  }
+  if (had_acc) {
+    o.accessors.delete(key);
+  }
+  if (d.props.has("value") || !exists) {
+    const val = d.props.has("value") ? d.props.get("value") : undefined;
+    if (o.brand == "array" && is_index_key(key)) {
+      const i = Number(key);
+      while (o.items.length <= i) {
+        o.items.push(undefined);
+      }
+      o.items[i] = val;
+    } else {
+      o.props.set(key, val);
+    }
+  }
+  return src;
 }
 
 // The class name Object.prototype.toString puts between "[object " and "]".
@@ -1420,22 +1607,19 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
     const src = arg(args, 0);
     const key = to_string(rt.heap, arg(args, 1));
     const desc = arg(args, 2);
-    if (src is HObj && desc is HObj) {
-      const d = desc as HObj;
-      if (d.props.has("value")) {
-        (src as HObj).props.set(key, d.props.get("value"));
-      }
-    }
-    return src;
+    return define_property(rt, src, key, desc);
   }
   if (name == "Object.defineProperties") {
     const src = arg(args, 0);
     const descs = arg(args, 1);
-    if (src is HObj && descs is HObj) {
-      for (const k of (descs as HObj).props.keys()) {
-        const d = (descs as HObj).props.get(k);
-        if (d is HObj && (d as HObj).props.has("value")) {
-          (src as HObj).props.set(k, (d as HObj).props.get("value"));
+    if (!(src is HObj)) {
+      fail(rt, "TypeError", "Object.defineProperties called on non-object");
+    }
+    if (descs is HObj) {
+      const ds = descs as HObj;
+      for (const k of ds.props.keys()) {
+        if (attr_of(ds, k, "enumerable")) {
+          define_property(rt, src, k, ds.props.get(k));
         }
       }
     }
