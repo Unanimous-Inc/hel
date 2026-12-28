@@ -171,6 +171,9 @@ export fn get_prop(rt: Rt, obj: any, key: string): any {
       }
       while (p is HObj) {
         const po = p as HObj;
+        if (po.accessors != null && po.accessors.has(key)) {
+          return call_getter(rt, po.accessors.get(key), obj);
+        }
         if (po.props.has(key)) {
           return po.props.get(key);
         }
@@ -218,6 +221,9 @@ export fn get_prop(rt: Rt, obj: any, key: string): any {
       let p: any = o.proto;
       while (p is HObj) {
         const po = p as HObj;
+        if (po.accessors != null && po.accessors.has(key)) {
+          return call_getter(rt, po.accessors.get(key), obj);
+        }
         if (po.props.has(key)) {
           return po.props.get(key);
         }
@@ -234,6 +240,9 @@ export fn get_prop(rt: Rt, obj: any, key: string): any {
     let p: any = o.proto;
     while (p is HObj) {
       const po = p as HObj;
+      if (po.accessors != null && po.accessors.has(key)) {
+        return call_getter(rt, po.accessors.get(key), obj);
+      }
       if (po.props.has(key)) {
         return po.props.get(key);
       }
