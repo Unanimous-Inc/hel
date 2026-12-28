@@ -251,4 +251,34 @@ esac
 [ ! -e "$store/naughty" ] || fail "the ineligible transitive package was stored"
 [ ! -e "$work/holder/hel.lock" ] || fail "a failed transitive install wrote a lockfile"
 
+# ---- 7. an edited lock whose edges disagree with package.json is re-resolved ----------------
+
+mkdir -p "$work/edited"
+cat > "$work/edited/edited.js" <<'EOF'
+const mid = install("mid@1.0.0");
+return mid(5);
+EOF
+out=$("$hel" run "$work/edited/edited.js" --registry "$registry" --store "$store")
+case "$out" in
+  *'"value":16'*) ;;
+  *) fail "mid did not resolve through deep: $out" ;;
+esac
+python3 - "$work/edited/hel.lock" <<'EOF'
+import json, sys
+path = sys.argv[1]
+doc = json.load(open(path))
+for p in doc["packages"]:
+    if p["name"] == "mid":
+        p["dependencies"] = {}
+with open(path, "w") as f:
+    json.dump(doc, f)
+    f.write("\n")
+EOF
+out=$("$hel" run "$work/edited/edited.js" --registry "$registry" --store "$store")
+case "$out" in
+  *'"value":16'*) ;;
+  *) fail "an edited lock with wrong edges was not re-resolved: $out" ;;
+esac
+grep -q '"dependencies": {"deep": "^1.0.0"}' "$work/edited/hel.lock" || fail "re-resolution did not restore mid's edge in the lock"
+
 printf 'dependencies ok\n'

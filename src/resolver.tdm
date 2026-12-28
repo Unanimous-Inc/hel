@@ -524,7 +524,37 @@ fn lock_matches(doc: any, requests: Request[]): boolean {
   return true;
 }
 
-fn graph_from_lock(requests: Request[], doc: any, opt: InstallOptions, lock_path: string): Graph {
+fn sorted_deps(obj: any): string[] {
+  const out: string[] = [];
+  if (obj != undefined && obj != null) {
+    const keys = Object.keys(obj);
+    let i = 0;
+    while (i < keys.length) {
+      out.push(String(keys[i]) + "=" + String(obj[keys[i]]));
+      i = i + 1;
+    }
+  }
+  out.sort();
+  return out;
+}
+
+fn deps_agree(a: any, b: any): boolean {
+  const as = sorted_deps(a);
+  const bs = sorted_deps(b);
+  if (as.length != bs.length) {
+    return false;
+  }
+  let i = 0;
+  while (i < as.length) {
+    if (as[i] != bs[i]) {
+      return false;
+    }
+    i = i + 1;
+  }
+  return true;
+}
+
+fn graph_from_lock(requests: Request[], doc: any, opt: InstallOptions, lock_path: string): any {
   const pkg_list: any = doc["packages"];
   const entries: any[] = [];
   let i = 0;
@@ -555,6 +585,11 @@ fn graph_from_lock(requests: Request[], doc: any, opt: InstallOptions, lock_path
     const tarball = String(e["tarball"]);
     const pkg = ensure_from_catalog(opt, name, version, integrity, tarball);
     const deps: any = e["dependencies"];
+    if (!deps_agree(pkg.deps, deps)) {
+      // The lock names different dependencies than the package's own package.json: a stale or
+      // edited lock is not honoured, and the caller re-resolves against the catalog.
+      return null;
+    }
     if (deps != undefined && deps != null) {
       pkg.deps = deps;
     }
@@ -657,7 +692,10 @@ export fn resolve(specs: string[], opt: InstallOptions, lock_path: string, reloc
       doc = null;
     }
     if (doc != null && lock_matches(doc, requests)) {
-      return graph_from_lock(requests, doc, opt, lock_path);
+      const locked: any = graph_from_lock(requests, doc, opt, lock_path);
+      if (locked != null) {
+        return locked as Graph;
+      }
     }
   }
   if (opt.offline) {
