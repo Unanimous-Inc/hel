@@ -79,6 +79,7 @@ export const OP_DELETE: number = 76;
 export const OP_JMP_IF_TRUE: number = 77;
 export const OP_DELETE_PROP: number = 78;
 export const OP_DELETE_NAME: number = 79;
+export const OP_ARR_HOLE: number = 80;
 
 export fn opcode_name(op: number): string {
   if (op == OP_PUSH) { return "PUSH"; }
@@ -156,5 +157,6 @@ export fn opcode_name(op: number): string {
   if (op == OP_JMP_IF_TRUE) { return "JMP_IF_TRUE"; }
   if (op == OP_DELETE_PROP) { return "DELETE_PROP"; }
   if (op == OP_DELETE_NAME) { return "DELETE_NAME"; }
+  if (op == OP_ARR_HOLE) { return "ARR_HOLE"; }
   return "OP_" + String(op);
 }
