@@ -284,7 +284,7 @@ fn json_write(rt: any, v: any, out: any, depth: number, stack: any[]): void {
         if (i > 0) {
           out.s = out.s + ",";
         }
-        const el = o.items[i];
+        const el = read_prop(rt, o, String(i));
         if (el === undefined || is_callable(el)) {
           out.s = out.s + "null";
         } else {
@@ -304,7 +304,10 @@ fn json_write(rt: any, v: any, out: any, depth: number, stack: any[]): void {
     out.s = out.s + "{";
     let first = true;
     for (const key of o.props.keys()) {
-      const val = o.props.get(key);
+      if (!attr_of(o, key, "enumerable")) {
+        continue;
+      }
+      const val = read_prop(rt, o, key);
       if (val === undefined || is_callable(val)) {
         continue;
       }
@@ -314,6 +317,23 @@ fn json_write(rt: any, v: any, out: any, depth: number, stack: any[]): void {
       first = false;
       out.s = out.s + json_quote(key) + ":";
       json_write(rt, val, out, depth + 1, stack);
+    }
+    if (o.accessors != null) {
+      for (const key of o.accessors.keys()) {
+        if (!attr_of(o, key, "enumerable")) {
+          continue;
+        }
+        const val = read_prop(rt, o, key);
+        if (val === undefined || is_callable(val)) {
+          continue;
+        }
+        if (!first) {
+          out.s = out.s + ",";
+        }
+        first = false;
+        out.s = out.s + json_quote(key) + ":";
+        json_write(rt, val, out, depth + 1, stack);
+      }
     }
     if (o.brand == "error") {
       if (!o.props.has("message")) {
