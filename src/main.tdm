@@ -7,9 +7,10 @@ import {
 import { run_directory } from "./test262.tdm";
 import { HObj, is_num, is_str, is_bool } from "./value.tdm";
 import {
-  InstallOptions, Package, PackageIssue, default_options, load_package, install_specs,
-  compose_source,
+  InstallOptions, Package, PackageIssue, default_options, install_specs, compose_source,
+  store_root,
 } from "./packages.tdm";
+import { Graph, resolve } from "./resolver.tdm";
 
 fn q(x: any): string {
   if (x === undefined) {
@@ -122,14 +123,14 @@ fn usage(): void {
   println("");
   println("  hel run <file.js> [--suspend-to <state>]   run a program (hosts: echo, double, concat, boom, ask)");
   println("  hel eval \"<source>\"                        run one expression");
-  println("  hel install <name@version>                 fetch a pure package into the cache");
+  println("  hel install <name@range>                   resolve, lock and fetch a package");
   println("  hel resume <state> --answer <json>         resume a suspended run in this process");
   println("  hel state <state>                          what a saved run is waiting for");
   println("  hel test262 <dir>                          run a test262 subset, one row per area");
   println("");
-  println("  A script calls install(\"name@version\") to get a package; run and eval resolve it first.");
-  println("  Options: --registry <url>  --cache <dir>  --offline");
-  println("  Env: HEL_REGISTRY  HEL_PACKAGE_CACHE (default ~/.cache/hel/packages)  HEL_OFFLINE=1");
+  println("  A script calls install(\"name@range\") to get a package; run and eval resolve it first.");
+  println("  Options: --registry <url>  --store <dir>  --lock <file>  --relock  --offline");
+  println("  Env: HEL_REGISTRY  HEL_STORE (default ~/.cache/hel/store)  HEL_OFFLINE=1");
 }
 
 fn read_source(path: string): string {
@@ -140,30 +141,57 @@ fn package_error(message: string): string {
   return "{\"ok\":false,\"error\":{\"kind\":\"PackageError\",\"message\":" + q(message) + "},\"logs\":[]}";
 }
 
-// Resolve every install("name@version") in a program into package source and append the package
-// functions. A cache miss fetches through this host, never through the sandbox.
-fn prepare_source(source: string, opt: InstallOptions): string {
+// Resolve every install("name@range") in a program into a locked graph and append the package
+// functions. Fetching happens in this host, before the run, never inside the sandbox.
+fn prepare_source(source: string, opt: InstallOptions, lockPath: string, relock: boolean): string {
   const specs = install_specs(source);
   if (specs.length == 0) {
     return source;
   }
-  const pkgs: Package[] = [];
-  let i = 0;
-  while (i < specs.length) {
-    pkgs.push(load_package(specs[i], opt));
-    i = i + 1;
-  }
-  return compose_source(source, pkgs);
+  const g: Graph = resolve(specs, opt, lockPath, relock);
+  return compose_source(source, specs, g.packages, g.roots);
 }
 
-fn render_package(p: Package): string {
+fn dir_of(path: string): string {
+  const slash = path.lastIndexOf("/");
+  if (slash < 0) {
+    return ".";
+  }
+  if (slash == 0) {
+    return "/";
+  }
+  return path.slice(0, slash);
+}
+
+fn render_resolved(g: Graph): string {
+  let s = "[";
+  let i = 0;
+  while (i < g.packages.length) {
+    const p = g.packages[i];
+    if (i > 0) {
+      s = s + ",";
+    }
+    s = s + "{\"name\":" + q(p.name) + ",\"version\":" + q(p.version) +
+        ",\"integrity\":" + q(p.integrity) + ",\"cached\":" + (p.cached ? "true" : "false") + "}";
+    i = i + 1;
+  }
+  return s + "]";
+}
+
+fn render_package(g: Graph, p: Package, spec: string, opt: InstallOptions): string {
   let s = "{\"ok\":true";
+  s = s + ",\"spec\":" + q(spec);
   s = s + ",\"name\":" + q(p.name);
   s = s + ",\"version\":" + q(p.version);
   s = s + ",\"integrity\":" + q(p.integrity);
   s = s + ",\"entry\":" + q(p.entry);
   s = s + ",\"cached\":" + (p.cached ? "true" : "false");
   s = s + ",\"cache\":" + q(p.cache_path);
+  s = s + ",\"store\":" + q(store_root(opt));
+  s = s + ",\"lock\":" + q(g.lock_path);
+  s = s + ",\"lock_written\":" + (g.lock_written ? "true" : "false");
+  s = s + ",\"lock_honoured\":" + (g.lock_honoured ? "true" : "false");
+  s = s + ",\"resolved\":" + render_resolved(g);
   s = s + "}";
   return s;
 }
@@ -185,6 +213,8 @@ fn main(): void {
   let hasInline = false;
   let registry = "";
   let cacheDir = "";
+  let lockPath = "";
+  let relock = false;
   let offline = false;
   while (i < args.length) {
     const a = args[i];
@@ -204,9 +234,19 @@ fn main(): void {
       i = i + 2;
       continue;
     }
-    if (a == "--cache") {
+    if (a == "--cache" || a == "--store") {
       cacheDir = args[i + 1];
       i = i + 2;
+      continue;
+    }
+    if (a == "--lock") {
+      lockPath = args[i + 1];
+      i = i + 2;
+      continue;
+    }
+    if (a == "--relock") {
+      relock = true;
+      i = i + 1;
       continue;
     }
     if (a == "--offline") {
@@ -238,13 +278,21 @@ fn main(): void {
       opt.registry = registry;
     }
     if (cacheDir != "") {
-      opt.cache_root = cacheDir;
+      opt.store_root = cacheDir;
     }
     if (offline) {
       opt.offline = true;
     }
+    let effectiveLock = lockPath;
+    if (effectiveLock == "") {
+      if (!hasInline && sourcePath != "") {
+        effectiveLock = dir_of(sourcePath) + "/hel.lock";
+      } else {
+        effectiveLock = fs.cwd() + "/hel.lock";
+      }
+    }
     try {
-      source = prepare_source(source, opt);
+      source = prepare_source(source, opt, effectiveLock, relock);
     } catch (e) {
       if (e is PackageIssue) {
         println(package_error((e as PackageIssue).message));
@@ -283,14 +331,19 @@ fn main(): void {
       opt.registry = registry;
     }
     if (cacheDir != "") {
-      opt.cache_root = cacheDir;
+      opt.store_root = cacheDir;
     }
     if (offline) {
       opt.offline = true;
     }
+    let effectiveLock = lockPath;
+    if (effectiveLock == "") {
+      effectiveLock = fs.cwd() + "/hel.lock";
+    }
     try {
-      const p = load_package(sourcePath, opt);
-      println(render_package(p));
+      const g: Graph = resolve([sourcePath], opt, effectiveLock, relock);
+      const root = g.packages[g.roots[0]];
+      println(render_package(g, root, sourcePath, opt));
     } catch (e) {
       if (e is PackageIssue) {
         println(package_error((e as PackageIssue).message));
