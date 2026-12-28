@@ -1,0 +1,41 @@
+// Array-like receivers: the length and indices the array methods read may be inherited or come from
+// a getter, and new Boolean, Number and String build wrapper objects the methods accept.
+import { make, execute } from "../src/index.tdm";
+
+fn check(source: string, expected: string, label: string): void {
+  const r = execute(make(new Map()), source);
+  assert(r.get("ok") === true, label + " ran: " + String(r.get("error")));
+  assert(r.get("value") === expected, label + ": " + String(r.get("value")));
+}
+
+fn fails(source: string, kind: string, label: string): void {
+  const r = execute(make(new Map()), source);
+  assert(r.get("ok") === false, label + " must fail");
+  assert(r.get("error").get("kind") === kind, label + " fails as " + kind + ": " + String(r.get("error").get("kind")));
+}
+
+// A length that is a getter.
+check("var o = {}; Object.defineProperty(o, \"length\", {get: function () { return 2; }, configurable: true}); o[0] = 12; o[1] = 11; o[2] = 9; return Array.prototype.filter.call(o, function (v, i, obj) { return obj.length === 2; });", "[12,11]", "filter reads a length getter on an array-like");
+check("var o = {}; Object.defineProperty(o, \"length\", {get: function () { return 2; }, configurable: true}); o[0] = \"a\"; o[1] = \"b\"; return Array.prototype.join.call(o, \"-\");", "\"a-b\"", "join reads a length getter on an array-like");
+check("var o = {length: 2}; var calls = []; Object.defineProperty(o, \"0\", {get: function () { calls.push(this === o); return 7; }}); o[1] = 8; var r = Array.prototype.map.call(o, function (v) { return v * 2; }); return [r, calls];", "[[14,16],[true]]", "an element getter runs with the receiver as this");
+
+// An inherited length or element.
+check("var p = {}; p[0] = 5; p.length = 1; var o = Object.create(p); return Array.prototype.map.call(o, function (v) { return v; });", "[5]", "map reads an inherited element");
+check("var p = {}; Object.defineProperty(p, \"length\", {get: function () { return this.n; }}); var o = Object.create(p); o.n = 2; o[0] = \"a\"; o[1] = \"b\"; return Array.prototype.join.call(o, \"-\");", "\"a-b\"", "an inherited length getter runs with the receiver as this");
+check("var p = {}; p[0] = 1; p[1] = 2; p.length = 2; var o = Object.create(p); o[0] = 9; return Array.prototype.filter.call(o, function (v) { return true; });", "[9,2]", "an own element shadows an inherited one");
+
+// Wrapper objects.
+check("var b = new Boolean(true); return [typeof b, b instanceof Boolean, b.valueOf(), Boolean.prototype.valueOf.call(b)];", "[\"object\",true,true,true]", "new Boolean builds a wrapper object");
+check("var n = new Number(5); return [typeof n, n instanceof Number, n + 0, n.valueOf()];", "[\"object\",true,5,5]", "new Number builds a wrapper object");
+check("var s = new String(\"ab\"); return [typeof s, s instanceof String, s.length, s[0], s.valueOf()];", "[\"object\",true,2,\"a\",\"ab\"]", "new String builds a wrapper object with its length and indices");
+check("var b = new Boolean(false); b.length = 2; b[0] = 11; b[1] = 12; return Array.prototype.filter.call(b, function (v, i, obj) { return obj instanceof Boolean; });", "[11,12]", "filter over a Boolean wrapper");
+check("return [Boolean(true), Number(\"5\"), String(12)];", "[true,5,\"12\"]", "the constructors still convert without new");
+
+// A function as an array-like: its length is its parameter count.
+check("function f(a, b, c) {} return [f.length, (function () {}).length];", "[3,0]", "a function's length is its parameter count");
+check("var f = function (a, b) { return a + b; }; f[0] = 11; f[1] = 9; var r = Array.prototype.filter.call(f, function (v) { return true; }); return [r, f.length];", "[[11,9],2]", "filter over a function object reads its indices");
+
+// A wrapper converts, tags and serializes as its primitive.
+check("return [JSON.stringify(new Number(5)), JSON.stringify(new Boolean(true)), JSON.stringify(new String(\"ab\"))];", "[\"5\",\"true\",\"\\\"ab\\\"\"]", "JSON.stringify writes a wrapper as its primitive");
+check("return [Object.prototype.toString.call(new Number(5)), Object.prototype.toString.call(new Boolean(false)), Object.prototype.toString.call(new String(\"ab\"))];", "[\"[object Number]\",\"[object Boolean]\",\"[object String]\"]", "Object.prototype.toString tags a wrapper by its primitive");
+check("return [String(new Number(5)), \"x\" + new Number(5), Number(new String(\"12\"))];", "[\"5\",\"x5\",12]", "a wrapper coerces to its primitive");

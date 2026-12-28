@@ -8,12 +8,13 @@ import {
   HObj, Heap, JsThrow, new_object, new_array, new_env, make_error, is_callable, is_nullish, is_num,
   is_str, is_bool, truthy, to_number, to_string, js_typeof, strict_eq, same_value, same_value_zero,
   loose_eq, to_int32, to_uint32, valid_array_length, export_value, import_value, set_attr, attr_of,
-  has_attr,
+  has_attr, to_primitive,
 } from "./value.tdm";
 import { Prog, Fn } from "./compile.tdm";
 import * as op from "./opcodes.tdm";
 import {
   call_native, install_globals, array_proto, string_method, number_method, object_method, is_index_key, json_stringify,
+  box_primitive,
 } from "./builtins.tdm";
 
 export class Completion {
@@ -206,6 +207,9 @@ export fn get_prop(rt: Rt, obj: any, key: string): any {
         return o.name;
       }
       if (key == "length") {
+        if (o.brand == "function") {
+          return rt.prog.fns[o.fn].params.length;
+        }
         return 0;
       }
       if (key == "call" || key == "apply") {
@@ -1426,15 +1430,10 @@ export fn add_values(rt: Rt, a: any, b: any): any {
   let x = a;
   let y = b;
   if (x is HObj) {
-    const o = x as HObj;
-    if (o.brand == "array" || o.brand == "object" || o.brand == "error") {
-      x = to_string(rt.heap, x);
-    } else {
-      x = to_string(rt.heap, x);
-    }
+    x = to_primitive(rt.heap, x);
   }
   if (y is HObj) {
-    y = to_string(rt.heap, y);
+    y = to_primitive(rt.heap, y);
   }
   if (is_str(x) || is_str(y)) {
     return to_string(rt.heap, x) + to_string(rt.heap, y);
@@ -1577,7 +1576,12 @@ export fn construct_push(rt: Rt, f: Frame, callee: any, args: any[]): void {
   }
   const c = callee as HObj;
   if (c.brand == "native") {
-    f.stack.push(call_native(rt, c, undefined, args));
+    const made = call_native(rt, c, undefined, args);
+    if (c.name == "Boolean" || c.name == "Number" || c.name == "String") {
+      f.stack.push(box_primitive(rt, made));
+      return;
+    }
+    f.stack.push(made);
     return;
   }
   if (c.brand != "function") {
