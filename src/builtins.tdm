@@ -1785,6 +1785,9 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
   if (name == "Array.from") {
     const src = arg(args, 0);
     const map = arg(args, 1);
+    if (map !== undefined && !is_callable(map)) {
+      fail(rt, "TypeError", "Array.from mapfn is not a function");
+    }
     const out = new_array(rt.heap);
     if (src is HObj) {
       const o = src as HObj;
@@ -2615,6 +2618,9 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
   if (name == "Array.prototype.sort") {
     const recv = receiver(rt, thisVal, "sort");
     const cmp = arg(args, 0);
+    if (cmp !== undefined && !is_callable(cmp)) {
+      fail(rt, "TypeError", "Array.prototype.sort comparator is not a function");
+    }
     const len = length_of(rt, recv);
     const values: any[] = [];
     let i = 0;

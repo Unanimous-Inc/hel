@@ -74,4 +74,9 @@ fails("Array.prototype.join.call(undefined);", "TypeError", "join on undefined")
 fails("Array.prototype.reduce.call({ length: 0 }, (a, b) => a + b);", "TypeError", "reduce on an empty array-like with no initial value");
 fails("Array.prototype.push.call(\"abc\", \"d\");", "TypeError", "push cannot write a string receiver");
 fails("Array.prototype.pop.call(\"abc\");", "TypeError", "pop cannot delete from a string receiver");
+fails("Array.prototype.sort.call([1, 2], 1);", "TypeError", "sort comparator must be a function");
+fails("Array.prototype.sort.call([1, 2], null);", "TypeError", "sort comparator cannot be null");
+check("return [2, 1].sort(undefined);", "[1,2]", "sort accepts an undefined comparator");
+fails("Array.from([1], 1);", "TypeError", "Array.from mapfn must be a function");
+check("return Array.from([1], undefined);", "[1]", "Array.from accepts an undefined mapfn");
 println("array prototype ok");
