@@ -39,6 +39,29 @@ export class HObj {
   attrs: any = null;
   accessors: any = null;
   extensible: boolean = true;
+  holes: any = null;
+}
+
+// An array slot with no element: the index is below `length` but hasOwnProperty is false and the
+// array methods skip it.
+export fn is_hole(o: HObj, i: number): boolean {
+  if (o.holes == null) {
+    return false;
+  }
+  return o.holes.has(String(i));
+}
+
+export fn set_hole(o: HObj, i: number, on: boolean): void {
+  if (on) {
+    if (o.holes == null) {
+      o.holes = new Map();
+    }
+    o.holes.set(String(i), true);
+    return;
+  }
+  if (o.holes != null) {
+    o.holes.delete(String(i));
+  }
 }
 
 // Property attributes: an entry in `attrs` holds writable, enumerable and configurable. A key with
