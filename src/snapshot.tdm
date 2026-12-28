@@ -327,6 +327,24 @@ export fn restore(rt: Rt, bytes: any[]): void {
       heap.objectProto = (obj as HObj).props.get("prototype");
     }
   }
+  if (g != null && g.props.has("String")) {
+    const st = g.props.get("String");
+    if (st is HObj && (st as HObj).props.has("prototype")) {
+      heap.stringProto = (st as HObj).props.get("prototype");
+    }
+  }
+  if (g != null && g.props.has("Number")) {
+    const nu = g.props.get("Number");
+    if (nu is HObj && (nu as HObj).props.has("prototype")) {
+      heap.numberProto = (nu as HObj).props.get("prototype");
+    }
+  }
+  if (g != null && g.props.has("Boolean")) {
+    const bo = g.props.get("Boolean");
+    if (bo is HObj && (bo as HObj).props.has("prototype")) {
+      heap.booleanProto = (bo as HObj).props.get("prototype");
+    }
+  }
   const pending = root[4];
   if (pending == null) {
     rt.pending = null;
