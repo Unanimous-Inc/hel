@@ -769,6 +769,14 @@ fn primitive_proto(rt: any, v: any): any {
   return null;
 }
 
+// An array method's callback must be callable even when there is nothing to visit: the reference
+// throws TypeError before it looks at the array.
+fn need_callable(rt: any, cb: any, method: string): void {
+  if (!is_callable(cb)) {
+    fail(rt, "TypeError", method + " callback is not a function");
+  }
+}
+
 fn receiver(rt: any, v: any, method: string): any {
   if (is_nullish(v)) {
     fail(rt, "TypeError", "Array.prototype." + method + " called on null or undefined");
@@ -2434,6 +2442,7 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
   if (name == "Array.prototype.map") {
     const recv = receiver(rt, thisVal, "map");
     const cb = arg(args, 0);
+    need_callable(rt, cb, "Array.prototype.map");
     const len = length_of(rt, recv);
     array_create_len(rt, len);
     const out = new_array(rt.heap);
@@ -2452,6 +2461,7 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
   if (name == "Array.prototype.filter") {
     const recv = receiver(rt, thisVal, "filter");
     const cb = arg(args, 0);
+    need_callable(rt, cb, "Array.prototype.filter");
     const len = length_of(rt, recv);
     const out = new_array(rt.heap);
     let i = 0;
@@ -2469,6 +2479,7 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
   if (name == "Array.prototype.forEach") {
     const recv = receiver(rt, thisVal, "forEach");
     const cb = arg(args, 0);
+    need_callable(rt, cb, "Array.prototype.forEach");
     const len = length_of(rt, recv);
     let i = 0;
     while (i < len) {
@@ -2482,6 +2493,7 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
   if (name == "Array.prototype.some" || name == "Array.prototype.every") {
     const recv = receiver(rt, thisVal, "some");
     const cb = arg(args, 0);
+    need_callable(rt, cb, "Array.prototype.some");
     const len = length_of(rt, recv);
     let i = 0;
     while (i < len) {
@@ -2502,6 +2514,7 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
     || name == "Array.prototype.findLast" || name == "Array.prototype.findLastIndex") {
     const recv = receiver(rt, thisVal, "find");
     const cb = arg(args, 0);
+    need_callable(rt, cb, "Array.prototype.find");
     const len = length_of(rt, recv);
     const backwards = name == "Array.prototype.findLast" || name == "Array.prototype.findLastIndex";
     let i = backwards ? len - 1 : 0;
@@ -2523,6 +2536,7 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
   if (name == "Array.prototype.reduce" || name == "Array.prototype.reduceRight") {
     const recv = receiver(rt, thisVal, "reduce");
     const cb = arg(args, 0);
+    need_callable(rt, cb, "Array.prototype.reduce");
     const len = length_of(rt, recv);
     const backwards = name == "Array.prototype.reduceRight";
     let i = backwards ? len - 1 : 0;
@@ -2610,6 +2624,7 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
   if (name == "Array.prototype.flatMap") {
     const recv = receiver(rt, thisVal, "flatMap");
     const cb = arg(args, 0);
+    need_callable(rt, cb, "Array.prototype.flatMap");
     const len = length_of(rt, recv);
     const out = new_array(rt.heap);
     let i = 0;
