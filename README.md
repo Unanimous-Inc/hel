@@ -284,22 +284,23 @@ is regenerated with `make test262`.
 `Array.prototype`, which is itself an array, arrays inherit from it, and every method accepts an
 array-like receiver — an object with a `length` and indexed properties, or a string — so
 `Array.prototype.slice.call(arrayLike)`, `Array.from(arrayLike)` and the rest work the way the
-reference defines them. What remains is the object model around them: properties have no
-descriptors, so `Array.prototype`'s and `Object.prototype`'s methods are enumerable own properties
-and `Object.keys` lists them; `Symbol.isConcatSpreadable` and `Symbol.species` are not supported;
-`keys`, `values` and `entries` answer arrays rather than iterators; and a hole reads as `undefined`
-rather than being preserved. The fractional-index crash
-that used to abort the slice directory is fixed: `norm_index` truncates toward zero before clamping,
-so `[1,2,3].slice(0.5, 2.5)` answers instead of aborting. An array's own `length` is a uint32:
+reference defines them. Properties carry descriptors and accessors, built-in methods are
+non-enumerable, and array holes — an elided literal element, a deleted slot, a slot a growing length
+left — are preserved: they are in the `length` but have no property, the methods skip them and
+`Object.keys` does not list them. What remains: `Symbol.isConcatSpreadable` and `Symbol.species` are
+not supported, and `keys`, `values` and `entries` answer arrays rather than iterators. The
+fractional-index crash that used to abort the slice directory is fixed: `norm_index` truncates
+toward zero before clamping, so `[1,2,3].slice(0.5, 2.5)` answers instead of aborting. An array's own
+`length` is a uint32:
 setting it to a negative number, a fraction, `NaN` or anything above 2^32 - 1 throws `RangeError`
 ("Invalid array length"), and `new Array(n)` refuses the same values. An array-like's `length` is
 clamped to 2^53 - 1, and the methods that size their result array up front — `map`, `slice`,
 `splice` and `Array.from` — throw `RangeError` above 2^32 - 1 before allocating or calling back.
 Keys from 2^32 - 1 up are plain properties, not array indices. What still caps `push` and `indexOf`
-is the dense representation: arrays store every slot, so `x.length = 4294967295` and
-`a[4294967294] = 2` fill four billion slots instead of leaving holes; `map`'s
-`15.4.4.19-8-c-ii-1` runs past the runner's step budget on a million-element array, and `slice`'s
-`create-non-array-invalid-len` needs accessor properties (`Object.defineProperty` with a getter).
+is the dense representation: arrays store a slot for every index below `length`, so
+`x.length = 4294967295` and `a[4294967294] = 2` fill four billion slots (each a hole, but a stored
+one) instead of a sparse map; `map`'s `15.4.4.19-8-c-ii-1` runs past the runner's step budget on a
+million-element array.
 
 ## Language
 
@@ -325,7 +326,7 @@ reference reads it: `length` and the elements may be inherited or come from a ge
 runs with the receiver as `this`), and a function object is an array-like whose `length` is its
 parameter count. `new Boolean`, `new Number` and `new String` build wrapper objects (the plain
 calls still convert). `delete` removes an own property and answers the reference's boolean: an array
-index clears the slot (a hole reads as `undefined`), an array's `length` and a string's index or
+index leaves a hole (in the `length`, no property), an array's `length` and a string's index or
 `length` cannot be deleted, an inherited property is left alone, a declared name answers `false`,
 and a null or undefined receiver throws `TypeError`.
 
