@@ -2216,6 +2216,7 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
       if (has_el(rt, recv, i)) {
         out.items.push(get_el(rt, recv, i));
       } else {
+        set_hole(out, out.items.length, true);
         out.items.push(undefined);
       }
       i = i + 1;
@@ -2441,6 +2442,7 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
       if (has_el(rt, recv, i)) {
         out.items.push(rt.invoke(rt, cb, arg(args, 1), [get_el(rt, recv, i), i, recv]));
       } else {
+        set_hole(out, out.items.length, true);
         out.items.push(undefined);
       }
       i = i + 1;
