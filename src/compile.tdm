@@ -15,6 +15,7 @@ import {
   OP_LOAD_THIS, OP_THROW, OP_TRY, OP_POP_HANDLER, OP_SET_COMPLETION, OP_FINALLY_END, OP_ITER,
   OP_ITER_NEXT, OP_ITER_CLOSE, OP_PUSH_UNDEF, OP_PUSH_NULL, OP_REST, OP_NEW, OP_IN, OP_INSTANCEOF,
   OP_NOP, OP_JMP_IF_NOT_UNDEFINED, OP_JMP_IF_TRUE, OP_TO_STRING_KEY, OP_TYPEOF_NAME, OP_DELETE,
+  OP_DELETE_PROP, OP_DELETE_NAME,
 } from "./opcodes.tdm";
 import { SyntaxIssue } from "./lexer.tdm";
 
@@ -959,6 +960,22 @@ class Compiler {
         return;
       }
       if (op == "delete") {
+        if (node.a.k == "member" && node.a.n == 0) {
+          this.expression(node.a.a);
+          this.emit(OP_PUSH, node.a.s, null, node.line);
+          this.emit(OP_DELETE_PROP, null, null, node.line);
+          return;
+        }
+        if (node.a.k == "member" && node.a.n == 1) {
+          this.expression(node.a.a);
+          this.expression(node.a.b);
+          this.emit(OP_DELETE_PROP, null, null, node.line);
+          return;
+        }
+        if (node.a.k == "ident") {
+          this.emit(OP_DELETE_NAME, node.a.s, null, node.line);
+          return;
+        }
         this.expression(node.a);
         this.emit(OP_DELETE, null, null, node.line);
         return;
