@@ -48,3 +48,9 @@ check("Boolean.prototype[0] = 7; Boolean.prototype.length = 1; var seen = []; Ar
 check("Boolean.prototype[0] = 2; Boolean.prototype.length = 1; return Array.prototype.reduce.call(false, function (a, b) { return a + b; }, 1);", "3", "reduce reads an index off Boolean.prototype");
 check("Boolean.prototype[0] = 5; Boolean.prototype.length = 1; return Array.prototype.indexOf.call(false, 5);", "0", "indexOf reads an index off Boolean.prototype");
 check("Number.prototype.length = 2; Object.defineProperty(Number.prototype, \"0\", {value: 4, configurable: true}); var a = Array.prototype.filter.call(1, function (v) { return true; }); return [a.length, a[0]];", "[1,4]", "an array method reads a number's prototype");
+
+// The receiver is boxed: the callback sees a wrapper with the primitive's prototype.
+check("Boolean.prototype[0] = true; Boolean.prototype.length = 1; var a = Array.prototype.filter.call(false, function (v, i, obj) { return obj instanceof Boolean; }); return [a.length, a[0]];", "[1,true]", "filter boxes a boolean receiver for its callback");
+check("return Array.prototype.map.call(\"ab\", function (v, i, obj) { return typeof obj; });", "[\"object\",\"object\"]", "map boxes a string receiver for its callback");
+check("Boolean.prototype[0] = 1; Boolean.prototype.length = 1; var r = null; Array.prototype.forEach.call(false, function (v, i, obj) { r = [typeof obj, obj instanceof Boolean, obj.valueOf(), v]; }); return r;", "[\"object\",true,false,1]", "forEach boxes a boolean receiver and its valueOf answers false");
+check("return Array.prototype.slice.call(\"abcd\", 1).join(\"\");", "\"bcd\"", "slice over a boxed string");
