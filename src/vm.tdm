@@ -137,6 +137,22 @@ fn native_ref(rt: Rt, name: string, thisVal: any): HObj {
   return o;
 }
 
+// A primitive's prototype chain, walked the way an object's is: an accessor's getter runs with the
+// primitive as `this`, a data property answers directly.
+fn proto_lookup(rt: Rt, p: any, key: string, receiver: any): any {
+  while (p is HObj) {
+    const po = p as HObj;
+    if (po.accessors != null && po.accessors.has(key)) {
+      return call_getter(rt, po.accessors.get(key), receiver);
+    }
+    if (po.props.has(key)) {
+      return po.props.get(key);
+    }
+    p = po.proto;
+  }
+  return undefined;
+}
+
 // An accessor property's getter, called with the receiver as `this`; undefined when there is none.
 fn call_getter(rt: Rt, acc: any, receiver: any): any {
   const g = acc.get("get");
@@ -265,6 +281,10 @@ export fn get_prop(rt: Rt, obj: any, key: string): any {
       }
       return undefined;
     }
+    const sp: any = rt.heap.stringProto;
+    if (sp is HObj && sp.props.has(key)) {
+      return proto_lookup(rt, sp, key, obj);
+    }
     const m = string_method(key);
     if (m != "") {
       return native_ref(rt, m, obj);
@@ -276,6 +296,10 @@ export fn get_prop(rt: Rt, obj: any, key: string): any {
     return undefined;
   }
   if (is_num(obj)) {
+    const np: any = rt.heap.numberProto;
+    if (np is HObj && np.props.has(key)) {
+      return proto_lookup(rt, np, key, obj);
+    }
     const m = number_method(key);
     if (m != "") {
       return native_ref(rt, m, obj);
@@ -287,6 +311,16 @@ export fn get_prop(rt: Rt, obj: any, key: string): any {
     return undefined;
   }
   if (is_bool(obj)) {
+    const bp: any = rt.heap.booleanProto;
+    if (bp is HObj) {
+      const found = proto_lookup(rt, bp, key, obj);
+      if (found !== undefined) {
+        return found;
+      }
+      if (bp.props.has(key)) {
+        return bp.props.get(key);
+      }
+    }
     if (key == "toString") {
       return native_ref(rt, "Boolean.prototype.toString", obj);
     }
