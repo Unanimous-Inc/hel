@@ -4,7 +4,7 @@
 import {
   HObj, Heap, JsThrow, new_object, new_array, make_error, is_callable, is_nullish, is_num, is_str,
   is_bool, truthy, to_number, to_string, js_typeof, strict_eq, same_value, same_value_zero, loose_eq, to_int32,
-  to_uint32, to_length, valid_array_length, trim_space, attr_of, set_attr, has_attr,
+  to_uint32, to_length, valid_array_length, trim_space, attr_of, set_attr, has_attr, is_hole, set_hole,
 } from "./value.tdm";
 
 export fn is_index_key(key: string): boolean {
@@ -922,6 +922,7 @@ fn set_el(rt: any, v: any, i: number, value: any): void {
       o.items.push(undefined);
     }
     o.items[i] = value;
+    set_hole(o, i, false);
     return;
   }
   if (has_attr(o, String(i)) && !attr_of(o, String(i), "writable")) {
@@ -955,6 +956,7 @@ fn set_length(rt: any, v: any, n: number): void {
       o.items = trimmed;
     } else {
       while (o.items.length < n) {
+        set_hole(o, o.items.length, true);
         o.items.push(undefined);
       }
     }
@@ -970,7 +972,10 @@ fn has_el(rt: any, v: any, i: number): boolean {
   if (v is HObj) {
     const o = v as HObj;
     if (o.brand == "array" || o.brand == "iter") {
-      return i >= 0 && i < o.items.length;
+      if (i < 0 || i >= o.items.length) {
+        return false;
+      }
+      return !is_hole(o, i);
     }
     return obj_has(rt, o, String(i));
   }
@@ -996,7 +1001,7 @@ fn own_property(rt: any, v: any, key: string): boolean {
       }
       if (is_index_key(key)) {
         if (Number(key) < o.items.length) {
-          return true;
+          return !is_hole(o, Number(key));
         }
         return o.accessors != null && o.accessors.has(key);
       }
@@ -1394,6 +1399,7 @@ fn delete_el(rt: any, v: any, i: number): void {
   if (o.brand == "array") {
     if (i >= 0 && i < o.items.length) {
       o.items[i] = undefined;
+      set_hole(o, i, true);
     }
     return;
   }
@@ -1690,6 +1696,7 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
       const arr = new_array(rt.heap);
       let i = 0;
       while (i < n) {
+        set_hole(arr, i, true);
         arr.items.push(undefined);
         i = i + 1;
       }
@@ -1777,6 +1784,10 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
         let i = 0;
         while (i < o.items.length) {
           const k = String(i);
+          if (is_hole(o, i)) {
+            i = i + 1;
+            continue;
+          }
           if (all || attr_of(o, k, "enumerable")) {
             push_entry(rt, out, name, k, o);
           }
@@ -1961,7 +1972,7 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
     if (src is HObj) {
       const o = src as HObj;
       if (o.brand == "array" && is_index_key(key)) {
-        return Number(key) < o.items.length;
+        return Number(key) < o.items.length && !is_hole(o, Number(key));
       }
       if (o.accessors != null && o.accessors.has(key)) {
         return true;
@@ -2205,6 +2216,7 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
       if (has_el(rt, recv, i)) {
         out.items.push(get_el(rt, recv, i));
       } else {
+        set_hole(out, out.items.length, true);
         out.items.push(undefined);
       }
       i = i + 1;
@@ -2430,6 +2442,7 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
       if (has_el(rt, recv, i)) {
         out.items.push(rt.invoke(rt, cb, arg(args, 1), [get_el(rt, recv, i), i, recv]));
       } else {
+        set_hole(out, out.items.length, true);
         out.items.push(undefined);
       }
       i = i + 1;

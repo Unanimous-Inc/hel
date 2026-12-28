@@ -8,7 +8,7 @@ import {
   HObj, Heap, JsThrow, new_object, new_array, new_env, make_error, is_callable, is_nullish, is_num,
   is_str, is_bool, truthy, to_number, to_string, js_typeof, strict_eq, same_value, same_value_zero,
   loose_eq, to_int32, to_uint32, valid_array_length, export_value, import_value, set_attr, attr_of,
-  has_attr, to_primitive,
+  has_attr, to_primitive, set_hole, is_hole,
 } from "./value.tdm";
 import { Prog, Fn } from "./compile.tdm";
 import * as op from "./opcodes.tdm";
@@ -415,6 +415,7 @@ export fn set_prop(rt: Rt, obj: any, key: string, value: any): void {
         let i = 0;
         while (i < n) {
           if (i >= o.items.length) {
+            set_hole(o, i, true);
             o.items.push(undefined);
           }
           i = i + 1;
@@ -448,6 +449,7 @@ export fn set_prop(rt: Rt, obj: any, key: string, value: any): void {
           o.items.push(undefined);
         }
         o.items[i] = value;
+        set_hole(o, i, false);
         return;
       }
       if (o.props.has(key)) {
@@ -560,6 +562,7 @@ fn delete_prop(rt: Rt, obj: any, key: any): boolean {
     }
     if (index >= 0) {
       o.items[index] = undefined;
+      set_hole(o, index, true);
     } else {
       o.props.delete(k);
     }
@@ -931,6 +934,12 @@ fn run_frame(rt: Rt, f: Frame): number {
       const value = pop(rt, f);
       const arr = f.stack[f.stack.length - 1] as HObj;
       arr.items.push(value);
+      return 0;
+    }
+    if (opcode == op.OP_ARR_HOLE) {
+      const arr = f.stack[f.stack.length - 1] as HObj;
+      set_hole(arr, arr.items.length, true);
+      arr.items.push(undefined);
       return 0;
     }
     if (opcode == op.OP_ARR_SPREAD) {
@@ -1366,7 +1375,7 @@ fn make_iter(rt: Rt, src: any, mode: string): HObj {
         let i = 0;
         while (i < o.items.length) {
           const k = String(i);
-          if (attr_of(o, k, "enumerable")) {
+          if (!is_hole(o, i) && attr_of(o, k, "enumerable")) {
             it.items.push(k);
           }
           i = i + 1;
@@ -1480,7 +1489,7 @@ fn in_object(rt: Rt, key: any, obj: any): boolean {
     if (o.brand == "array") {
       if (is_index_key(k)) {
         if (Number(k) < o.items.length) {
-          return true;
+          return !is_hole(o, Number(k));
         }
         return o.accessors != null && o.accessors.has(k);
       }

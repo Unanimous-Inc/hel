@@ -1,0 +1,42 @@
+// Array holes: an elided literal element, a slot cleared by delete, and the slots a growing length
+// creates are present in the length but have no property behind them.
+import { make, execute } from "../src/index.tdm";
+
+fn check(source: string, expected: string, label: string): void {
+  const r = execute(make(new Map()), source);
+  assert(r.get("ok") === true, label + " ran: " + String(r.get("error")));
+  assert(r.get("value") === expected, label + ": " + String(r.get("value")));
+}
+
+// An elided literal element.
+check("var a = [1, , 3]; return [a.length, a[1], 1 in a, a.hasOwnProperty(1), Object.keys(a)];", "[3,null,false,false,[\"0\",\"2\"]]", "an elision makes a hole in the length but not a property");
+check("return JSON.stringify([1, , 3]);", "\"[1,null,3]\"", "JSON.stringify writes a hole as null");
+check("var a = [1, , 3]; return [a.hasOwnProperty(\"0\"), a.hasOwnProperty(\"1\"), a.hasOwnProperty(\"2\")];", "[true,false,true]", "hasOwnProperty is false for an elided index");
+check("return [1, 2, ].length;", "2", "a trailing comma adds no element");
+check("return [[,].length, 0 in [,]];", "[1,false]", "a single elision is a one-element array with a hole");
+check("var a = [, , ]; return [a.length, 0 in a, 1 in a];", "[2,false,false]", "an array of elisions is all holes");
+check("var a = [1, , 3]; a[1] = 9; return [Object.keys(a), a[1]];", "[[\"0\",\"1\",\"2\"],9]", "writing an elided slot turns it into a property");
+
+// delete leaves a hole.
+check("var a = [1, 2]; delete a[0]; return [0 in a, a.hasOwnProperty(0), a.length, Object.keys(a)];", "[false,false,2,[\"1\"]]", "delete leaves a hole that is no property");
+
+// A growing length leaves holes; new Array(n) is all holes.
+check("var a = new Array(3); return [a.length, 0 in a, Object.keys(a)];", "[3,false,[]]", "new Array(n) is n holes");
+check("var a = []; a.length = 2; return [0 in a, a.length, a[0]];", "[false,2,null]", "growing a length leaves holes");
+check("var a = [1, 2]; a.length = 4; return Object.keys(a);", "[\"0\",\"1\"]", "the extra slots are not keys");
+
+// The methods skip holes.
+check("var c = 0; var r = [1, , 3].map(function (v) { c++; return v * 2; }); return [JSON.stringify(r), c];", "[\"[2,null,6]\",2]", "map skips a hole and keeps it in the result");
+check("var c = 0; [1, , 3].forEach(function () { c++; }); return c;", "2", "forEach skips a hole");
+check("var ks = []; for (var k in [1, , 3]) { ks.push(k); } return ks;", "[\"0\",\"2\"]", "for-in skips a hole");
+check("return [1, , 3].indexOf(undefined);", "-1", "indexOf does not match a hole");
+check("return [1, , 3].filter(function () { return true; });", "[1,3]", "filter skips a hole");
+check("return [1, , 3].reduce(function (a, b) { return a + b; }, 0);", "4", "reduce skips a hole");
+check("return [1, , 3].join(\"-\");", "\"1--3\"", "join writes a hole as empty");
+check("return Object.keys([1, , 3].filter(function () { return true; }));", "[\"0\",\"1\"]", "a filtered result has no holes");
+
+// Spread turns holes into undefined; slice and Array.from differ the way the reference says.
+check("var r = [...[1, , 3]]; return [r.length, 1 in r];", "[3,true]", "spread makes a hole an undefined element");
+check("var r = Array.prototype.slice.call([1, , 3]); return [r.length, 1 in r];", "[3,false]", "slice preserves a hole");
+check("var r = Array.from([1, , 3]); return [r.length, 1 in r];", "[3,true]", "Array.from turns a hole into undefined");
+check("var r = [1, , 3].map(function (v) { return v; }); return [r.length, 1 in r];", "[3,false]", "map keeps a hole in its result");

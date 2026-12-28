@@ -260,21 +260,21 @@ The table below is `script/test262-table.sh` run against the tree at its 24 Dec 
 per run with a 180 s cap, each judged by its own frontmatter (negative tests must fail in the phase
 and with the error type they name). Areas below are the top two path segments; the per-directory
 rows, with failure reasons, come from `bin/hel test262 test262/cases/<dir>`. The Array row was
-re-measured on 28 Dec on the array-like-receiver tree at 1-minute load 8–9: pop 14/19,
-join 11/16, reverse 8/12, concat 7/14, isArray 20/23, forEach 123/176, filter 153/213,
-reduce 161/247, map 139/188 and slice 42/46 (both complete inside the cap). The Object row was
+re-measured on 28 Dec on the array-holes tree at 1-minute load 3–4: pop 14/19,
+join 11/16, reverse 8/12, concat 8/14, isArray 20/23, forEach 121/176, filter 151/213,
+reduce 170/247, map 138/188 and slice 42/46 (both complete inside the cap). The Object row was
 re-measured on 28 Dec on the descriptor tree at 1-minute load 7–9: assign 6/18, entries 6/11,
 is 13/14, keys 39/49, values 6/11. The other rows are the 24 Dec baseline.
 
 | area | pass | total | share |
 |---|---:|---:|---:|
-| built-ins/Array | 678 | 954 | 71.1% |
+| built-ins/Array | 683 | 954 | 71.6% |
 | built-ins/Math | 63 | 75 | 84.0% |
 | built-ins/Object | 70 | 103 | 68.0% |
 | built-ins/String | 136 | 401 | 33.9% |
 | language/expressions | 250 | 316 | 79.1% |
 | language/statements | 195 | 321 | 60.7% |
-| **total** | **1392** | **2170** | **64.1%** |
+| **total** | **1397** | **2170** | **64.4%** |
 
 Two of the 62 selected directories are not in that total: `built-ins/Array/prototype/indexOf` and
 `built-ins/Array/prototype/push` each hit the 180 s cap without printing a total. The per-area table
@@ -284,22 +284,23 @@ is regenerated with `make test262`.
 `Array.prototype`, which is itself an array, arrays inherit from it, and every method accepts an
 array-like receiver — an object with a `length` and indexed properties, or a string — so
 `Array.prototype.slice.call(arrayLike)`, `Array.from(arrayLike)` and the rest work the way the
-reference defines them. What remains is the object model around them: properties have no
-descriptors, so `Array.prototype`'s and `Object.prototype`'s methods are enumerable own properties
-and `Object.keys` lists them; `Symbol.isConcatSpreadable` and `Symbol.species` are not supported;
-`keys`, `values` and `entries` answer arrays rather than iterators; and a hole reads as `undefined`
-rather than being preserved. The fractional-index crash
-that used to abort the slice directory is fixed: `norm_index` truncates toward zero before clamping,
-so `[1,2,3].slice(0.5, 2.5)` answers instead of aborting. An array's own `length` is a uint32:
+reference defines them. Properties carry descriptors and accessors, built-in methods are
+non-enumerable, and array holes — an elided literal element, a deleted slot, a slot a growing length
+left — are preserved: they are in the `length` but have no property, the methods skip them and
+`Object.keys` does not list them. What remains: `Symbol.isConcatSpreadable` and `Symbol.species` are
+not supported, and `keys`, `values` and `entries` answer arrays rather than iterators. The
+fractional-index crash that used to abort the slice directory is fixed: `norm_index` truncates
+toward zero before clamping, so `[1,2,3].slice(0.5, 2.5)` answers instead of aborting. An array's own
+`length` is a uint32:
 setting it to a negative number, a fraction, `NaN` or anything above 2^32 - 1 throws `RangeError`
 ("Invalid array length"), and `new Array(n)` refuses the same values. An array-like's `length` is
 clamped to 2^53 - 1, and the methods that size their result array up front — `map`, `slice`,
 `splice` and `Array.from` — throw `RangeError` above 2^32 - 1 before allocating or calling back.
 Keys from 2^32 - 1 up are plain properties, not array indices. What still caps `push` and `indexOf`
-is the dense representation: arrays store every slot, so `x.length = 4294967295` and
-`a[4294967294] = 2` fill four billion slots instead of leaving holes; `map`'s
-`15.4.4.19-8-c-ii-1` runs past the runner's step budget on a million-element array, and `slice`'s
-`create-non-array-invalid-len` needs accessor properties (`Object.defineProperty` with a getter).
+is the dense representation: arrays store a slot for every index below `length`, so
+`x.length = 4294967295` and `a[4294967294] = 2` fill four billion slots (each a hole, but a stored
+one) instead of a sparse map; `map`'s `15.4.4.19-8-c-ii-1` runs past the runner's step budget on a
+million-element array.
 
 ## Language
 
@@ -325,7 +326,7 @@ reference reads it: `length` and the elements may be inherited or come from a ge
 runs with the receiver as `this`), and a function object is an array-like whose `length` is its
 parameter count. `new Boolean`, `new Number` and `new String` build wrapper objects (the plain
 calls still convert). `delete` removes an own property and answers the reference's boolean: an array
-index clears the slot (a hole reads as `undefined`), an array's `length` and a string's index or
+index leaves a hole (in the `length`, no property), an array's `length` and a string's index or
 `length` cannot be deleted, an inherited property is left alone, a declared name answers `false`,
 and a null or undefined receiver throws `TypeError`.
 

@@ -102,6 +102,12 @@ export fn snapshot_text(rt: Rt): string {
         ]);
       }
     }
+    const holes: any[] = [];
+    if (o.holes != null) {
+      for (const k of o.holes.keys()) {
+        holes.push(k);
+      }
+    }
     const accessors: any[] = [];
     if (o.accessors != null) {
       for (const k of o.accessors.keys()) {
@@ -112,7 +118,7 @@ export fn snapshot_text(rt: Rt): string {
     cells.push([
       o.id, o.brand, props, enc_list(o.items), enc(o.proto), o.fn, enc(o.env), o.name, o.hkind,
       o.idx, o.capThis ? 1 : 0, enc(o.capturedThis), o.ekind, o.emsg, attrs, accessors,
-      o.extensible ? 1 : 0,
+      o.extensible ? 1 : 0, holes,
     ]);
     i = i + 1;
   }
@@ -253,6 +259,17 @@ export fn restore(rt: Rt, bytes: any[]): void {
     }
     if (c.length > 16) {
       o.extensible = c[16] == 1;
+    }
+    if (c.length > 17 && c[17] != null) {
+      const holes = c[17];
+      let hi = 0;
+      while (hi < holes.length) {
+        if (o.holes == null) {
+          o.holes = new Map();
+        }
+        o.holes.set(holes[hi], true);
+        hi = hi + 1;
+      }
     }
     if (c.length > 15 && c[15] != null) {
       const accessors = c[15];
