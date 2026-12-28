@@ -226,18 +226,19 @@ and with the error type they name). Areas below are the top two path segments; t
 rows, with failure reasons, come from `bin/hel test262 test262/cases/<dir>`. The Array row was
 re-measured on 27 Dec on the current tree at 1-minute load 7–9 (printed before and after each run):
 pop 11/19, join 11/16, reverse 7/12, concat 6/14, isArray 20/23, forEach 94/176, filter 117/213,
-reduce 114/247, map 110/188 and slice 41/46 (both complete inside the cap). The other rows are the
-24 Dec baseline.
+reduce 114/247, map 110/188 and slice 41/46 (both complete inside the cap). The Object row was
+re-measured on 28 Dec on the descriptor tree at 1-minute load 7–9: assign 6/18, entries 6/11,
+is 13/14, keys 39/49, values 6/11. The other rows are the 24 Dec baseline.
 
 | area | pass | total | share |
 |---|---:|---:|---:|
 | built-ins/Array | 531 | 954 | 55.7% |
 | built-ins/Math | 63 | 75 | 84.0% |
-| built-ins/Object | 43 | 103 | 41.7% |
+| built-ins/Object | 70 | 103 | 68.0% |
 | built-ins/String | 136 | 401 | 33.9% |
 | language/expressions | 250 | 316 | 79.1% |
 | language/statements | 195 | 321 | 60.7% |
-| **total** | **1218** | **2170** | **56.1%** |
+| **total** | **1245** | **2170** | **57.4%** |
 
 Two of the 62 selected directories are not in that total: `built-ins/Array/prototype/indexOf` and
 `built-ins/Array/prototype/push` each hit the 180 s cap without printing a total. The per-area table
