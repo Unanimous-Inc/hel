@@ -175,8 +175,26 @@ export fn get_prop(rt: Rt, obj: any, key: string): any {
       }
       if (is_index_key(key)) {
         const i = Number(key);
-        if (i < o.items.length) {
+        if (i < o.items.length && !is_hole(o, i)) {
           return o.items[i];
+        }
+        // A hole is not a property: the prototype chain may still answer.
+        let p: any = o.proto;
+        if (p == null) {
+          p = array_proto(rt);
+        }
+        while (p is HObj) {
+          const po = p as HObj;
+          if (po.brand == "array" && i < po.items.length && !is_hole(po, i)) {
+            return po.items[i];
+          }
+          if (po.accessors != null && po.accessors.has(key)) {
+            return call_getter(rt, po.accessors.get(key), obj);
+          }
+          if (po.props.has(key)) {
+            return po.props.get(key);
+          }
+          p = po.proto;
         }
         return undefined;
       }
