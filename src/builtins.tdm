@@ -1665,8 +1665,19 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
   }
   if (name == "Object.prototype.propertyIsEnumerable") {
     const key = to_string(rt.heap, arg(args, 0));
-    if (thisVal is HObj && (thisVal as HObj).brand == "array" && key == "length") {
-      return false;
+    if (thisVal is HObj) {
+      const o = thisVal as HObj;
+      if (o.brand == "array" && key == "length") {
+        return false;
+      }
+      if (!own_property(rt, thisVal, key)) {
+        return false;
+      }
+      return attr_of(o, key, "enumerable");
+    }
+    if (is_str(thisVal)) {
+      const s = thisVal;
+      return is_index_key(key) && Number(key) < s.length;
     }
     return own_property(rt, thisVal, key);
   }
