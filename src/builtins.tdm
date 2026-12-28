@@ -1784,6 +1784,10 @@ export fn call_native(rt: any, callee: HObj, thisVal: any, args: any[]): any {
         let i = 0;
         while (i < o.items.length) {
           const k = String(i);
+          if (is_hole(o, i)) {
+            i = i + 1;
+            continue;
+          }
           if (all || attr_of(o, k, "enumerable")) {
             push_entry(rt, out, name, k, o);
           }
