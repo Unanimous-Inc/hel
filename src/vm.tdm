@@ -136,6 +136,15 @@ fn native_ref(rt: Rt, name: string, thisVal: any): HObj {
   return o;
 }
 
+// An accessor property's getter, called with the receiver as `this`; undefined when there is none.
+fn call_getter(rt: Rt, acc: any, receiver: any): any {
+  const g = acc.get("get");
+  if (is_callable(g)) {
+    return rt.invoke(rt, g, receiver, []);
+  }
+  return undefined;
+}
+
 export fn get_prop(rt: Rt, obj: any, key: string): any {
   if (obj is HObj) {
     const o = obj as HObj;
@@ -149,6 +158,9 @@ export fn get_prop(rt: Rt, obj: any, key: string): any {
           return o.items[i];
         }
         return undefined;
+      }
+      if (o.accessors != null && o.accessors.has(key)) {
+        return call_getter(rt, o.accessors.get(key), obj);
       }
       if (o.props.has(key)) {
         return o.props.get(key);
@@ -191,6 +203,9 @@ export fn get_prop(rt: Rt, obj: any, key: string): any {
       if (key == "name") {
         return o.ekind;
       }
+      if (o.accessors != null && o.accessors.has(key)) {
+        return call_getter(rt, o.accessors.get(key), obj);
+      }
       if (o.props.has(key)) {
         return o.props.get(key);
       }
@@ -209,6 +224,9 @@ export fn get_prop(rt: Rt, obj: any, key: string): any {
         p = po.proto;
       }
       return undefined;
+    }
+    if (o.accessors != null && o.accessors.has(key)) {
+      return call_getter(rt, o.accessors.get(key), obj);
     }
     if (o.props.has(key)) {
       return o.props.get(key);
