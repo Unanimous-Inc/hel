@@ -282,8 +282,11 @@ export fn get_prop(rt: Rt, obj: any, key: string): any {
       return undefined;
     }
     const sp: any = rt.heap.stringProto;
-    if (sp is HObj && sp.props.has(key)) {
-      return proto_lookup(rt, sp, key, obj);
+    if (sp is HObj) {
+      const found = proto_lookup(rt, sp, key, obj);
+      if (found !== undefined) {
+        return found;
+      }
     }
     const m = string_method(key);
     if (m != "") {
@@ -297,8 +300,11 @@ export fn get_prop(rt: Rt, obj: any, key: string): any {
   }
   if (is_num(obj)) {
     const np: any = rt.heap.numberProto;
-    if (np is HObj && np.props.has(key)) {
-      return proto_lookup(rt, np, key, obj);
+    if (np is HObj) {
+      const found = proto_lookup(rt, np, key, obj);
+      if (found !== undefined) {
+        return found;
+      }
     }
     const m = number_method(key);
     if (m != "") {
