@@ -74,3 +74,11 @@ check("var o = {}; Object.defineProperty(o, \"x\", {value: 1, configurable: true
 check("var o = {}; Object.defineProperty(o, \"x\", {get: function () { return 1; }, configurable: true}); var d = delete o.x; return [d, o.hasOwnProperty(\"x\"), \"x\" in o, o.x];", "[true,false,false,null]", "delete removes a configurable accessor");
 check("var o = {}; Object.defineProperty(o, \"x\", {get: function () { return 1; }}); return [delete o.x, o.x, o.hasOwnProperty(\"x\")];", "[false,1,true]", "delete refuses a non-configurable accessor");
 check("var a = [1, 2]; Object.freeze(a); return [delete a[0], a[0], a.hasOwnProperty(\"0\")];", "[false,1,true]", "delete refuses a frozen array index");
+
+// Array mutators go through the same attributes: a frozen array refuses them, a sealed one
+// refuses to grow.
+fails("Object.freeze([1]).push(2);", "TypeError", "push onto a frozen array throws");
+fails("Object.seal([1]).push(2);", "TypeError", "push onto a sealed array throws");
+fails("Object.freeze([1, 2]).pop();", "TypeError", "pop from a frozen array throws");
+fails("Object.freeze([1, 2]).reverse();", "TypeError", "reverse on a frozen array throws");
+fails("Object.freeze([1, 2]).splice(0, 1);", "TypeError", "splice on a frozen array throws");
