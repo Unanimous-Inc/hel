@@ -36,6 +36,45 @@ export class HObj {
   capThis: boolean = false;
   ekind: string = "";
   emsg: string = "";
+  attrs: any = null;
+  accessors: any = null;
+}
+
+// Property attributes: an entry in `attrs` holds writable, enumerable and configurable. A key with
+// no entry has all three true, which is what a plain assignment creates.
+export fn attr_of(o: HObj, key: string, name: string): boolean {
+  if (o.attrs == null) {
+    return true;
+  }
+  const m = o.attrs;
+  if (!m.has(key)) {
+    return true;
+  }
+  const a = m.get(key);
+  return a.get(name) == true;
+}
+
+export fn set_attr(o: HObj, key: string, name: string, v: boolean): void {
+  if (o.attrs == null) {
+    o.attrs = new Map();
+  }
+  const m = o.attrs;
+  if (!m.has(key)) {
+    const a = new Map();
+    a.set("writable", true);
+    a.set("enumerable", true);
+    a.set("configurable", true);
+    m.set(key, a);
+  }
+  const entry = m.get(key);
+  entry.set(name, v);
+}
+
+export fn has_attr(o: HObj, key: string): boolean {
+  if (o.attrs == null) {
+    return false;
+  }
+  return o.attrs.has(key);
 }
 
 export class Heap {
