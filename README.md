@@ -16,11 +16,23 @@ Node under it: the lexer, parser, compiler, VM, heap and built-ins are tandem so
 ## Installing it
 
 The manifest is [`package.tdm`](package.tdm) (metadata: `name = "hel"`,
-`compiler = "4.12.0"`, the `loki.toon` pointer) plus [`loki.toon`](loki.toon) (install
-information: `entry: src/index.tdm`, `deps`, `require`, `catalog`).
+`version = "0.1.0"`, `source = "Unanimous-Inc/hel"`, `compiler = "4.12.0"`, the `loki.toon`
+pointer) plus [`loki.toon`](loki.toon) (install information: `entry: src/index.tdm`, `deps`,
+`require`, `catalog`, the `hel` binary target).
 
-**hel is not published in the catalog yet**, so a consumer adds this checkout as a dependency
-from its own project:
+hel is published in the catalog, so a consumer's project installs it by name:
+
+```sh
+loki add hel          # resolves hel 0.1.0 from the catalog into loki.lock and the store
+loki install          # fetches the locked tarball, writes the module shim
+loki verify           # ok hel 0.1.0
+```
+
+The installed package is the runtime library: `import { make, execute, host } from "hel"`
+resolves to `src/index.tdm`. The package declares a `binary` target for the CLI
+(`src/main.tdm`), so `loki build` in this checkout writes `build/dev/hel/hel/src-main.bin`; there
+is no `bin` entry, because a catalog tarball carries sources only and an install has no artefact
+to link. A consumer adds this checkout as a path dependency to work against a local tree:
 
 ```sh
 loki add ../hel
