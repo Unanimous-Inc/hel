@@ -28,6 +28,10 @@ loki install          # fetches the locked tarball, writes the module shim
 loki verify           # ok hel 0.1.0
 ```
 
+`script/install-check.sh` is that check in a clean temporary project (`LOKI_CATALOG` points it at
+another catalog). The bare import resolves through `LOKI_PREFIX`, so the tandem that builds the
+consumer has to know that variable and has to accept hel's sources.
+
 The installed package is the runtime library: `import { make, execute, host } from "hel"`
 resolves to `src/index.tdm`. The package declares a `binary` target for the CLI
 (`src/main.tdm`), so `loki build` in this checkout writes `build/dev/hel/hel/src-main.bin`; there
