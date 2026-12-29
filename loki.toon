@@ -1,3 +1,12 @@
 entry: src/index.tdm
 deps: []
+targets[2]:
+  - name: hel
+    kind: binary
+    sources[1]: src/main.tdm
+    roots[1]: src
+  - name: lib
+    kind: library
+    roots[1]: src
 catalog: https://raw.githubusercontent.com/Unanimous-Inc/packages/main/index.tdm
+bin[1]: build/dev/hel/hel/src-main.bin
